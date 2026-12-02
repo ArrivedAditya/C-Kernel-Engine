@@ -1953,6 +1953,22 @@ make test-v8-arm-model-smoke CK_ARM_MODEL_DIR=/path/to/generated-v8-model</pre><
   --temperature 0.0</pre>
     </div>
     <p class="mini-note">Use this as the current Gemma4 GGUF coherence smoke. A healthy run should produce a normal long answer and stop by EOS or <code>--max-tokens</code>, not by prompt-marker echo or language corruption. The tested local Q4_K_M run generated 1024 coherent C-code tokens; performance work remains separate.</p>
+    <p class="mini-note">Regular FP16 decode attention can split independent query heads across the CKE pool.
+        Dispatch uses the visible attention window and head shape. Small workloads, aliases, and
+        calls already inside the pool use serial execution. Each head keeps its original arithmetic.
+        <code>CK_DISABLE_ATTENTION_THREADPOOL=1</code> restores serial execution for comparisons.
+        <code>CK_ATTENTION_THREAD_CAP</code> limits the participating workers.</p>
+    <p class="mini-note">For long-context regular FP16 decode experiments, launch with
+        <code>CK_EXPERIMENT_REGULAR_FP16_CACHE_SCORES=1</code> to retain each query head’s
+        dot products across the softmax passes. This uses up to 64 KiB of temporary scores
+        per executing head. Above 16,384 visible positions it recomputes scores.
+        The default is recomputation. On the Ryzen Gemma 4 E4B Q4_K_M 8K replay,
+        score reuse saved about 3 ms per decode token with exact logits and state.</p>
+    <p class="mini-note">Set <code>CK_EXPERIMENT_REGULAR_FP16_PREFILL_ROWS=1</code> before launching
+        to group independent query rows in regular FP16 sliding prefill. The CKE pool runs the rows
+        in groups, with up to 256 KiB of temporary output per caller. The provider publishes rows
+        in sequence so a failed row preserves the existing output boundary. Ineligible, overlapping
+        and single-worker calls use the regular per-row route.</p>
     <p class="mini-note">For packed-Q4 prefill experiments, set <code>CK_EXPERIMENT_Q4K_TILE_SCHEDULE</code> to <code>contiguous</code>, <code>grain4</code>, or <code>whole-group</code> before launching the runtime. The override applies to the eight-output AVX2 and VNNI tiled prefill providers. Unset the variable for the existing schedule. Use <code>CK_DEBUG_Q4K_PREFILL_DISPATCH=1</code> in a separate untimed run to verify the selected provider, active worker count, and claim size.</p>
 
     <h3>Gemma 4 Assistant / MTP Drafter</h3>
@@ -2405,6 +2421,20 @@ jq -r '.decoder.transcript_text' \
 </div>
 
 <div class="card">
+    <h3>Replay GitHub coverage gaps on a model host</h3>
+    <p>Fetch the published report once per weekly sweep. Run the selector from a clean checkout of the
+        main revision being tested. It matches whole-suite skips and unexecuted unittest or pytest cases
+        inside passing suites to registered invocations. Managed or unmatched invocations appear under
+        <code>unselected_gaps</code>. Cases absent from the published run and numerical diagnostics
+        require separate coverage tracking.</p>
+<pre>curl -fsSL https://c-kernel-engine.github.io/C-Kernel-Engine/site/nightly-results/latest.json -o hosted.json
+python scripts/nightly_runner.py --github-gaps hosted.json &gt; gaps.json
+# Example when the suite appears in gaps.json and its model assets are configured
+python scripts/nightly_runner.py --github-gaps hosted.json --replay-gap tts_kokoro_whisper_roundtrip --json local-audio.json</pre>
+    <p>Start with a small cached model. Rotate a private OCR corpus, larger decoder, audio or training
+        suite into the available memory and time budget. Save each result separately with the hosted
+        report. Check local and hosted revisions before attributing a difference to hardware. Inspect
+        numerical and task verdicts inside each suite before claiming model parity.</p>
     <h3 style="margin-top: 0;">Short Exact And Long Nightly Gates</h3>
     <p>
         Nightly already covers the log-Mel frontend against PyTorch, the audio transformer primitives, and the portable v8 audio
@@ -4019,7 +4049,7 @@ make v8-visualizer-vision-artifacts</pre>
             </div>
             <div style="text-align: right;">
                 <p style="color: #606060; font-size: 0.75rem; margin: 0;">Static docs · C-first execution</p>
-                <p style="color: #606060; font-size: 0.75rem; margin: 0.5rem 0 0 0;">2026-11-27</p>
+                <p style="color: #606060; font-size: 0.75rem; margin: 0.5rem 0 0 0;">2026-12-02</p>
             </div>
         </div>
     </footer>

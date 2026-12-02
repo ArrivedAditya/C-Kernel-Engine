@@ -346,19 +346,19 @@ Functions</h2></td></tr>
 <p>Variant with configurable kv_stride_tokens for KV cache layouts where K/V may not be contiguous in memory.</p>
 <p>After changes: make test </p>
 
-<p class="definition">Definition at line <a class="el" href="attention__kernels_8c_source.html#l04565">4565</a> of file <a class="el" href="attention__kernels_8c_source.html">attention_kernels.c</a>.</p>
-<div class="fragment"><div class="line"><span class="lineno"> 4575</span>{</div>
-<div class="line"><span class="lineno"> 4576</span>    <a class="code hl_function" href="attention__kernels_8c.html#a7f3a8b47228451145bf6ff6d8726157d">attention_forward_head_major_gqa_flash_impl</a>(q, k, v, output,</div>
-<div class="line"><span class="lineno"> 4577</span>                                                num_heads, num_kv_heads,</div>
-<div class="line"><span class="lineno"> 4578</span>                                                num_tokens, head_dim,</div>
-<div class="line"><span class="lineno"> 4579</span>                                                aligned_head_dim,</div>
-<div class="line"><span class="lineno"> 4580</span>                                                kv_stride_tokens,</div>
-<div class="line"><span class="lineno"> 4581</span>                                                <span class="comment">/*causal=*/</span>1,</div>
-<div class="line"><span class="lineno"> 4582</span>                                                <span class="comment">/*round_full_kv_fp16=*/</span>0,</div>
-<div class="line"><span class="lineno"> 4583</span>                                                <span class="comment">/*output_token_major=*/</span>0,</div>
-<div class="line"><span class="lineno"> 4584</span>                                                1.0f / sqrtf((<span class="keywordtype">float</span>)head_dim));</div>
-<div class="line"><span class="lineno"> 4585</span>}</div>
-<div class="ttc" id="aattention__kernels_8c_html_a7f3a8b47228451145bf6ff6d8726157d"><div class="ttname"><a href="attention__kernels_8c.html#a7f3a8b47228451145bf6ff6d8726157d">attention_forward_head_major_gqa_flash_impl</a></div><div class="ttdeci">static void attention_forward_head_major_gqa_flash_impl(const float *q, const float *k, const float *v, float *output, int num_heads, int num_kv_heads, int num_tokens, int head_dim, int aligned_head_dim, int kv_stride_tokens, int causal, int round_full_kv_fp16, int output_token_major, float scale)</div><div class="ttdef"><b>Definition</b> <a href="attention__kernels_8c_source.html#l04252">attention_kernels.c:4252</a></div></div>
+<p class="definition">Definition at line <a class="el" href="attention__kernels_8c_source.html#l04574">4574</a> of file <a class="el" href="attention__kernels_8c_source.html">attention_kernels.c</a>.</p>
+<div class="fragment"><div class="line"><span class="lineno"> 4584</span>{</div>
+<div class="line"><span class="lineno"> 4585</span>    <a class="code hl_function" href="attention__kernels_8c.html#a7f3a8b47228451145bf6ff6d8726157d">attention_forward_head_major_gqa_flash_impl</a>(q, k, v, output,</div>
+<div class="line"><span class="lineno"> 4586</span>                                                num_heads, num_kv_heads,</div>
+<div class="line"><span class="lineno"> 4587</span>                                                num_tokens, head_dim,</div>
+<div class="line"><span class="lineno"> 4588</span>                                                aligned_head_dim,</div>
+<div class="line"><span class="lineno"> 4589</span>                                                kv_stride_tokens,</div>
+<div class="line"><span class="lineno"> 4590</span>                                                <span class="comment">/*causal=*/</span>1,</div>
+<div class="line"><span class="lineno"> 4591</span>                                                <span class="comment">/*round_full_kv_fp16=*/</span>0,</div>
+<div class="line"><span class="lineno"> 4592</span>                                                <span class="comment">/*output_token_major=*/</span>0,</div>
+<div class="line"><span class="lineno"> 4593</span>                                                1.0f / sqrtf((<span class="keywordtype">float</span>)head_dim));</div>
+<div class="line"><span class="lineno"> 4594</span>}</div>
+<div class="ttc" id="aattention__kernels_8c_html_a7f3a8b47228451145bf6ff6d8726157d"><div class="ttname"><a href="attention__kernels_8c.html#a7f3a8b47228451145bf6ff6d8726157d">attention_forward_head_major_gqa_flash_impl</a></div><div class="ttdeci">static void attention_forward_head_major_gqa_flash_impl(const float *q, const float *k, const float *v, float *output, int num_heads, int num_kv_heads, int num_tokens, int head_dim, int aligned_head_dim, int kv_stride_tokens, int causal, int round_full_kv_fp16, int output_token_major, float scale)</div><div class="ttdef"><b>Definition</b> <a href="attention__kernels_8c_source.html#l04261">attention_kernels.c:4261</a></div></div>
 </div><!-- fragment -->
 <p class="reference">Referenced by <a class="el" href="ck__parity__api_8c_source.html#l00884">ck_test_attention_causal()</a>.</p>
 
@@ -649,9 +649,9 @@ Functions</h2></td></tr>
 <div class="line"><span class="lineno">  902</span>        seq_len              <span class="comment">/* kv_stride_tokens = seq_len for contiguous KV */</span></div>
 <div class="line"><span class="lineno">  903</span>    );</div>
 <div class="line"><span class="lineno">  904</span>}</div>
-<div class="ttc" id="ack__parity__api_8c_html_a09d8f520b4991ea1b8b75891b1baf59e"><div class="ttname"><a href="#a09d8f520b4991ea1b8b75891b1baf59e">attention_forward_causal_head_major_gqa_flash_strided</a></div><div class="ttdeci">void attention_forward_causal_head_major_gqa_flash_strided(const float *q, const float *k, const float *v, float *output, int num_heads, int num_kv_heads, int num_tokens, int head_dim, int aligned_head_dim, int kv_stride_tokens)</div><div class="ttdef"><b>Definition</b> <a href="attention__kernels_8c_source.html#l04565">attention_kernels.c:4565</a></div></div>
+<div class="ttc" id="ack__parity__api_8c_html_a09d8f520b4991ea1b8b75891b1baf59e"><div class="ttname"><a href="#a09d8f520b4991ea1b8b75891b1baf59e">attention_forward_causal_head_major_gqa_flash_strided</a></div><div class="ttdeci">void attention_forward_causal_head_major_gqa_flash_strided(const float *q, const float *k, const float *v, float *output, int num_heads, int num_kv_heads, int num_tokens, int head_dim, int aligned_head_dim, int kv_stride_tokens)</div><div class="ttdef"><b>Definition</b> <a href="attention__kernels_8c_source.html#l04574">attention_kernels.c:4574</a></div></div>
 </div><!-- fragment -->
-<p class="reference">References <a class="el" href="attention__kernels_8c_source.html#l04565">attention_forward_causal_head_major_gqa_flash_strided()</a>.</p>
+<p class="reference">References <a class="el" href="attention__kernels_8c_source.html#l04574">attention_forward_causal_head_major_gqa_flash_strided()</a>.</p>
 
 </div>
 </div>
@@ -2312,9 +2312,9 @@ Functions</h2></td></tr>
 <div class="line"><span class="lineno">  571</span><span class="comment">     * For testing, use dim as aligned_embed_dim (no padding) */</span></div>
 <div class="line"><span class="lineno">  572</span>    <a class="code hl_function" href="#a9a068ed02d809a81a23f09e61b820baf">rmsnorm_forward</a>(input, weight, output, NULL, n_tokens, dim, dim, eps);</div>
 <div class="line"><span class="lineno">  573</span>}</div>
-<div class="ttc" id="ack__parity__api_8c_html_a9a068ed02d809a81a23f09e61b820baf"><div class="ttname"><a href="#a9a068ed02d809a81a23f09e61b820baf">rmsnorm_forward</a></div><div class="ttdeci">void rmsnorm_forward(const float *input, const float *gamma, float *output, float *rstd_cache, int tokens, int d_model, int aligned_embed_dim, float eps)</div><div class="ttdef"><b>Definition</b> <a href="rmsnorm__kernels_8c_source.html#l00735">rmsnorm_kernels.c:735</a></div></div>
+<div class="ttc" id="ack__parity__api_8c_html_a9a068ed02d809a81a23f09e61b820baf"><div class="ttname"><a href="#a9a068ed02d809a81a23f09e61b820baf">rmsnorm_forward</a></div><div class="ttdeci">void rmsnorm_forward(const float *input, const float *gamma, float *output, float *rstd_cache, int tokens, int d_model, int aligned_embed_dim, float eps)</div><div class="ttdef"><b>Definition</b> <a href="rmsnorm__kernels_8c_source.html#l00783">rmsnorm_kernels.c:783</a></div></div>
 </div><!-- fragment -->
-<p class="reference">References <a class="el" href="rmsnorm__kernels_8c_source.html#l00735">rmsnorm_forward()</a>.</p>
+<p class="reference">References <a class="el" href="rmsnorm__kernels_8c_source.html#l00783">rmsnorm_forward()</a>.</p>
 
 </div>
 </div>
@@ -5185,21 +5185,21 @@ Functions</h2></td></tr>
 </table>
 </div><div class="memdoc">
 
-<p class="definition">Definition at line <a class="el" href="rmsnorm__kernels_8c_source.html#l00735">735</a> of file <a class="el" href="rmsnorm__kernels_8c_source.html">rmsnorm_kernels.c</a>.</p>
-<div class="fragment"><div class="line"><span class="lineno">  743</span>{</div>
-<div class="line"><span class="lineno">  744</span>    <a class="code hl_function" href="rmsnorm__kernels_8c.html#aae8ede0a82b914bbd6191d39c29b4e76">rmsnorm_forward_strided_f32</a>(</div>
-<div class="line"><span class="lineno">  745</span>        input,</div>
-<div class="line"><span class="lineno">  746</span>        gamma,</div>
-<div class="line"><span class="lineno">  747</span>        output,</div>
-<div class="line"><span class="lineno">  748</span>        rstd_cache,</div>
-<div class="line"><span class="lineno">  749</span>        tokens,</div>
-<div class="line"><span class="lineno">  750</span>        d_model,</div>
-<div class="line"><span class="lineno">  751</span>        aligned_embed_dim,</div>
-<div class="line"><span class="lineno">  752</span>        aligned_embed_dim,</div>
-<div class="line"><span class="lineno">  753</span>        eps</div>
-<div class="line"><span class="lineno">  754</span>    );</div>
-<div class="line"><span class="lineno">  755</span>}</div>
-<div class="ttc" id="armsnorm__kernels_8c_html_aae8ede0a82b914bbd6191d39c29b4e76"><div class="ttname"><a href="rmsnorm__kernels_8c.html#aae8ede0a82b914bbd6191d39c29b4e76">rmsnorm_forward_strided_f32</a></div><div class="ttdeci">void rmsnorm_forward_strided_f32(const float *input, const float *gamma, float *output, float *rstd_cache, int tokens, int d_model, int input_stride, int output_stride, float eps)</div><div class="ttdef"><b>Definition</b> <a href="rmsnorm__kernels_8c_source.html#l00567">rmsnorm_kernels.c:567</a></div></div>
+<p class="definition">Definition at line <a class="el" href="rmsnorm__kernels_8c_source.html#l00783">783</a> of file <a class="el" href="rmsnorm__kernels_8c_source.html">rmsnorm_kernels.c</a>.</p>
+<div class="fragment"><div class="line"><span class="lineno">  791</span>{</div>
+<div class="line"><span class="lineno">  792</span>    <a class="code hl_function" href="rmsnorm__kernels_8c.html#aae8ede0a82b914bbd6191d39c29b4e76">rmsnorm_forward_strided_f32</a>(</div>
+<div class="line"><span class="lineno">  793</span>        input,</div>
+<div class="line"><span class="lineno">  794</span>        gamma,</div>
+<div class="line"><span class="lineno">  795</span>        output,</div>
+<div class="line"><span class="lineno">  796</span>        rstd_cache,</div>
+<div class="line"><span class="lineno">  797</span>        tokens,</div>
+<div class="line"><span class="lineno">  798</span>        d_model,</div>
+<div class="line"><span class="lineno">  799</span>        aligned_embed_dim,</div>
+<div class="line"><span class="lineno">  800</span>        aligned_embed_dim,</div>
+<div class="line"><span class="lineno">  801</span>        eps</div>
+<div class="line"><span class="lineno">  802</span>    );</div>
+<div class="line"><span class="lineno">  803</span>}</div>
+<div class="ttc" id="armsnorm__kernels_8c_html_aae8ede0a82b914bbd6191d39c29b4e76"><div class="ttname"><a href="rmsnorm__kernels_8c.html#aae8ede0a82b914bbd6191d39c29b4e76">rmsnorm_forward_strided_f32</a></div><div class="ttdeci">void rmsnorm_forward_strided_f32(const float *input, const float *gamma, float *output, float *rstd_cache, int tokens, int d_model, int input_stride, int output_stride, float eps)</div><div class="ttdef"><b>Definition</b> <a href="rmsnorm__kernels_8c_source.html#l00615">rmsnorm_kernels.c:615</a></div></div>
 </div><!-- fragment -->
 <p class="reference">Referenced by <a class="el" href="ck__parity__api_8c_source.html#l00565">ck_test_rmsnorm()</a>.</p>
 

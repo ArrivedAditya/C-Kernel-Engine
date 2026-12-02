@@ -1,0 +1,236 @@
+<!-- TITLE: Inkling Decision BF16 Attention Ingress -->
+<!-- NAV: decisions -->
+
+<h1>Inkling Decision BF16 attention ingress</h1>
+<p>The layer-zero generated entry takes integer token IDs, gathers
+rows from the release embedding table, and applies the embedding
+and layer normalization. It then produces BF16 query, key, value,
+relative and sink projections. Both norms round once after weighting,
+as in the publisher architecture. The entry shares the checked
+normalization and token lookup authoring used for Sigma.</p>
+<p>The test uses the same return-policy state as the fixed-depth
+decision fixture. It verifies the pinned tokenizer, tensor index and weight bytes,
+maps the release tensor names to native weights, and compares the
+generated intermediate values with independent PyTorch operations.
+A synthetic case tests an invalid token ID, preservation of prior
+outputs, and a successful reordered call.</p>
+<p>On Ryzen, the portable and AVX2 builds matched token lookup and
+both normalization outputs bit for bit for 19 tokens. All five
+projections passed the declared tolerance in both builds. Query max
+absolute error was 0.001953125, and the relative and sink projections
+were bit-identical. Both builds now use the same four-stream,
+eight-lane FP32 square reduction and fold order. A 517-channel
+synthetic fixture also exercises partial-group and scalar tails.</p>
+<pre><code>ATEN_CPU_CAPABILITY=avx2 CK_INKLING_DECISION_CHECKPOINT=/path/to/inkling-decision-bf16 \
+  python -m pytest -q -s tests/test_v8_inkling_decision_bf16_ingress.py</code></pre>
+<p>Use the standalone BF16 checkpoint at
+<a href="https://huggingface.co/eltokh7/inkling-2-mini-decision/tree/dc334283b9a69ef68622fae41317ba9c698ab7f6">revision dc334283</a>.
+This entry ends at projection outputs. Relative attention, convolution
+state, routed experts and the fixed-loop backbone still need a
+connected BF16 replay.</p>
+<h2>Condition the query and relative score bank</h2>
+<p>The connected generated entry widens the BF16 queries and relative
+projection, applies the released per-head scales and L2 limits, and
+rounds back to BF16. It then projects the relative head rows into the
+learned 1,024-distance score bank. Weight preparation widens the
+learned scales exactly and transposes the checkpoint's relative bank
+to match the checked row-projection layout.</p>
+<p>For the released 19-token request, the query clip matched exactly on
+identical inputs and differed by at most 0.0009765625 through the full
+entry. Relative clipping was bit-identical. Relative logits met the
+declared tolerance with maximum error 0.03125 in both comparisons.
+The same test command exercises this entry, including invalid-token
+recovery. It supplies the query and relative terms that a later
+attention entry will consume.</p>
+<h2>Prepare keys and values across two chunks</h2>
+<p>The generated entry keeps separate key and value convolution
+histories in its arena. Each call widens the BF16 projections, runs
+the checked causal residual convolution, rounds to BF16, and then
+produces head-major BF16 keys and values. The checked normalization
+provider clips the keys and RMS-normalizes the values. The published
+convolution weights retain FP32 storage.</p>
+<p>On two consecutive 19-token chunks, both convolution and norm
+stages matched PyTorch exactly when supplied the same inputs. The
+largest connected error across the final K/V arrays was 6.87e-5.
+A bad token preserved both histories and outputs. A synthetic
+two-row chunk exercises the history update when the chunk is
+shorter than the stored history.</p>
+<p>The prepared K/V arrays cover the latest chunk. Retaining
+attention-cache positions across calls and computing the full
+attention context remain separate milestones.</p>
+<h2>Run the layer-zero prefill attention sublayer</h2>
+<p>A checked BF16 provider now consumes the prepared query, keys,
+values, distance bank and sink. Its circuit records the BF16 rounding
+boundaries for the QK product, scaling, bias addition, probabilities
+and value product. Softmax statistics use FP32. The generated entry
+then applies the sigmoid output gate and projects back to the model width.</p>
+<p>For the released 19-token fixture, the context was bit-identical to
+the independent PyTorch replay. The max absolute error at the gated
+output projection was 0.00024414062. A synthetic windowed case covers
+out-of-band distances, future-token isolation, insufficient scratch,
+invalid position, and rejected aliased or nonfinite inputs.</p>
+<p>This is the full attention sublayer for a bounded fresh prefill.
+The post-attention convolution, residual and experts, and persistent
+attention positions remain separate milestones.</p>
+<h2>Connect layer-zero attention to the expert inputs</h2>
+<p>The checked circuit applies the post-attention causal depthwise
+convolution, keeping its history in the arena. It rounds the
+convolution output to BF16, widens that residual and the normalized
+embedding rows, and mixes them with the learned depth-residual
+query. The MLP input RMS normalization works in FP32 before the
+circuit rounds to BF16 for the experts.</p>
+<p>On the same 19-token Ryzen replay, the convolution was bit-identical
+to PyTorch on identical inputs. The maximum absolute difference at
+the expert input was 0.00390625 for both the isolated and connected
+comparisons, within the tested tolerance of 0.002 absolute and
+0.016 relative. An invalid token preserved the previous expert input
+and convolution history. Expert routing, expert execution and the
+fixed-loop path to decision logits remain open.</p>
+<h2>Select layer-zero experts in the generated entry</h2>
+<p>The circuit widens the BF16 expert input and projects it with the
+published FP32 router weight. The sigmoid router uses the correction
+bias to select experts and normalizes the corresponding uncorrected
+sigmoid scores before scaling. Its weight-backed map binds the
+checkpoint bias directly and uses the same arithmetic provider as the
+existing activation-backed router.</p>
+<p>On the 19-token Ryzen replay all 152 expert IDs matched PyTorch
+after pairing the scores with their expert IDs. Router logits
+differed by at most 0.000281811 through the connected entry. The
+maximum route-weight error was 7.16e-7 on identical expert inputs
+and 8.09e-5 through the connected entry. The entry ends at IDs and
+routing weights. BF16 expert dispatch and accumulation remain to be
+connected.</p>
+<h2>Execute the complete first decoder layer</h2>
+<p>The generated circuit binds the full released BF16 expert banks.
+It groups token rows by selected expert, applies BF16 gate/up and
+down projections, and computes softcapped SwiGLU with the raw gate
+as the sigmoid input. The route-weighted sum is accumulated in FP32
+in ascending expert ID order before it is stored as BF16. A second
+causal convolution and the FP32 residual addition complete the layer.</p>
+<p>On the 19-token Ryzen replay, unweighted expert projections and
+their mixture passed the identical-input PyTorch checks. The
+post-MLP convolution and final residual addition were bit-identical
+on identical inputs. Through the complete layer, the largest output
+error was 0.015625 and its RMS was 0.000279. The connected expert
+mixture exceeded the tighter local comparison on 14 of 43,776
+values. The test reports the count alongside separate maximum and
+RMS bounds for propagation from tokens. Fixed-loop execution and
+option-score parity remain open.</p>
+<h2>Compose the sliding prefix in one entry</h2>
+<p>The prefix keeps the initial depth-residual bank and passes each
+layer's BF16 output to the next layer. Subsequent layers mix the
+bank before attention and add the incoming partial block to the
+attention result in FP32 before the MLP mix. Each layer has distinct
+convolution state and checkpoint weights.</p>
+<p>Two- and five-layer synthetic circuits match PyTorch on depth
+mixing, partial residuals, expert selections, and output. The
+two-layer release replay executes both layers and selects the same
+experts across the two layers. Its layer-one attention context is
+bit-identical when PyTorch receives the native projected Q, K, V,
+relative scores and sinks. The connected layer-one output exceeds
+the numerical gate, with 3,192 of 43,776 values outside bounds and
+a maximum absolute error of 0.0625. The replay keeps this failure
+visible. The first full-attention layer, subsequent loop passes and
+decision heads remain separate bring-up steps.</p>
+<h2>Author the fixed-depth text backbone</h2>
+<p>The generated fresh-prefill backbone now composes full and sliding
+attention, adds a depth-bank entry at each block boundary, and uses
+separate convolution and cache state for repeated core layers. It
+shares their physical weights. The full-attention layer derives its
+Q, K and V inputs separately, uses learned dynamic K/V convolution
+taps, and applies position-dependent scaling after BF16 clipping.
+Subsequent passes restart from the pre-core tensors and use four
+separate learned message controllers.</p>
+<p>The release loader now applies two checkpoint transformations
+required by the publisher's loader. It deinterleaves the gate and up
+expert rows and resolves the attention residual query for layer
+<code>i</code> from source index <code>i - 1</code>. This supersedes
+the earlier same-input replay from unsplit expert weights and
+unshifted query indices. The corrected released tests fail their
+numerical gates. The two-layer test sees six differing route
+positions out of 152 and a maximum connected output error of
+1.0078125.</p>
+<p>The reduced one-, two-, and three-pass generated backbones pass
+independent PyTorch tests. For the 24-layer release, run
+<code>python -m version.v8.decision.run_inkling_decision_bf16_backbone CHECKPOINT TOKENS_JSON OUTPUT --passes 1</code>.
+The command uses PyTorch for typed artifact preparation and runs all
+backbone layers in one native generated entry. This is the
+standalone text backbone. The decision wrapper also applies
+the separate released scratchpad experts and evidence pooling
+before scoring options.</p>
+<h2>Execute the decision scratchpad after each core layer</h2>
+<p>The decision release ships separate scratchpad experts. In fixed-pass
+mode, prepare their pass-specific affine vectors once from the released
+loop embedding and Ada projection. The generated circuit applies the
+weighted RMS normalization, BF16 scale and shift, SwiGLU projections,
+output gain and residual for each core layer. The circuit keeps shared
+projection weights across passes. Its output keeps the final FP32 norm,
+as in the publisher's decision driver.</p>
+<p>A reduced two-pass model checks these adapters together with message
+controllers against PyTorch. Enable the scratchpad in the native
+backbone harness with <code>--scratchpad</code>. This entry exports
+hidden rows for the next evidence and joint-head composition.</p>
+<h2>Score a fresh fixed-pass decision</h2>
+<p>The native request entry runs the BF16 backbone and scratchpad,
+selects decision and option rows, pools evidence over the released
+partition, and executes the existing generated joint head. The host
+uses the pinned tokenizer and prepares typed indices and immutable
+weights. It returns raw scores in the request's original option order.</p>
+<p>Run
+<code>python -m version.v8.decision.run_inkling_decision_bf16_request CHECKPOINT REQUEST_JSON QUESTION_ID OUTPUT --passes 1</code>.
+The JSON contains <code>state</code> and a <code>questions</code>
+mapping. The fixed-shape harness accepts up to 128 encoded tokens.
+Use <code>--expected SCORES_NPY</code> to retain the raw comparison
+and return a failure unless the maximum score difference is at
+most 0.02 and the selected option agrees.</p>
+<p>A synthetic two-pass request checks the connected score vector
+against PyTorch, option reordering, and recovery after a rejected
+token. The return-policy replay matches the publisher's token IDs,
+decision and option positions, and evidence counts for both questions.
+The fixed-pass harness covers raw option scores.</p>
+<p>Run nightly's <code>inkling_decision_bf16_full_request</code>
+lane with <code>CK_INKLING_DECISION_FULL_REQUEST=1</code>,
+<code>CK_INKLING_DECISION_CHECKPOINT</code> and
+<code>CK_INKLING_DECISION_BACKBONE_CAPTURE</code> to compare both
+pinned requests. The lane skips without explicit opt-in. It checks
+the capture hash, option identities, winner and raw scores. Pass
+<code>--trace</code> to the command-line harness to retain native
+hidden, routing and evidence checkpoints for X-ray analysis.</p>
+<p>To trace the publisher at the same individual request and pass count,
+run <code>capture_inkling_decision_reference</code> with
+<code>--question</code>, <code>--depth</code> and
+<code>--layer-trace</code>. Compare its capture against the native
+trace with <code>compare_inkling_decision_trace</code> to report the
+first differing layer and maximum and RMS errors per occurrence.</p>
+<p>On Ryzen, the 35-token one-pass eligibility request selected
+<code>false</code> and the 53-token two-pass action request selected
+<code>decline</code>. Both matched the publisher's winner. Their
+maximum raw-score errors were 0.400867 and 0.117857 respectively.
+Both exceeded the 0.02 gate. The
+<a href="https://github.com/C-Kernel-Engine/C-Kernel-Engine/blob/main/version/v8/reports/inkling-decision-bf16-fresh-request-20261129.json">fresh-request report</a>
+records the raw scores, timings and checked build identities.</p>
+<p>The publisher's single-question two-pass action replay reduces the
+score difference from 0.117857 to 0.036992 with the same input
+shape. The gate still fails. Its trace matches the token embeddings
+exactly and first differs at layer zero. On the native inputs, the
+published evidence pool and joint head agree with generated C within
+1.91e-6. An isolated oneDNN experiment reduced the one-pass execution
+time to 4.1 seconds and increased its raw-score error to 0.424027.
+The checked request keeps the portable provider.</p>
+<p>In a second isolated experiment, oneDNN projection and an ordered
+FP32 normalization reduction lowered early-layer RMS error but
+increased the two-pass same-shape raw-score error from 0.036992 to
+0.101147. The opt-in gate retains the portable generated provider.</p>
+<p>Generate the matching single-question oracle packets for the
+full-request lane with <code>capture_inkling_decision_reference
+CHECKPOINT ORACLE_OUTPUT --fresh-pair --layer-trace</code>.
+Compared with those same-shape publisher batches, the portable
+generated score errors are 0.324581 for eligibility and 0.036992 for
+action. The eligibility trace has identical embeddings and input
+normalization. Its first mismatch is the clipped query at layer zero.
+The maximum error increases at the routed expert mixture.</p>
+<p>An identical-input replay isolates the first eligibility mismatch to
+the BF16 query projection. The portable projection differs in 19 of
+107,520 values. Clipping is bit-identical with the same projected
+input. The oneDNN projection matches that operator exactly, but the
+full-request experiments still fail their score gate.</p>

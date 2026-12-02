@@ -1257,6 +1257,29 @@
   </div>
   <div class="svg-expand-hint">click / tap the diagram to expand</div>
 
+  <h3 id="dsl-ad-hoc-code-check">Review the DSL ad hoc code check</h3>
+  <p>Open the PR job summary to see which compiler, model host, kernel and test files changed.
+  Run <code>python3 scripts/report_bringup_footprint.py origin/main HEAD --json</code> for the file-level counts.
+  When most changes are in a host script, inspect who calls the neural operations during an actual request.</p>
+  <p>The PR job and standard nightly also compile a bounded audio circuit under its original label,
+  Inkling and an unfamiliar family name. They compare provider calls, memory layout and generated C.
+  A standalone C caller exercises rejection and recovery, and a test-only family lookup swaps a provider
+  to verify that the comparison detects it. For a new family, retain a run of its own generated entry
+  and compare its outputs with the pinned reference.</p>
+
+  <h3 id="circuit-port-verification">Verify named circuit ports before lowering</h3>
+  <p>For a checked native entry, record the independently expected operation IDs, input and output slots,
+  and weight roles for the boundary under review. The two examples in <code>tests/fixtures/v8/*_bindings.json</code>
+  cover Inkling attention projections and the Unlimited-OCR bridge. Keep these expectations independent of the builder.
+  A Q/K swap can preserve shapes and tensor counts while changing the result.</p>
+  <pre>python3 version/v8/scripts/audit_template_circuit_v8.py --template circuit.json \
+    --expected-bindings tests/fixtures/v8/unlimited_ocr_bridge_bindings.json</pre>
+  <p>The reverse-native PR and nightly checks exercise these declared roles and a BF16 rounding boundary.
+  The audio contract suite separately probes ordinary Whisper FP32 decode in a two-layer fixture. It extracts
+  the actual store and attention arguments from generated C and checks the K/V plane addresses and position
+  arguments at each legal position. These checks cover the named ports and fixture geometry. Use numerical
+  replay and a task test for full model acceptance.</p>
+
   <h2 id="example">2. Choose the example and inventory operations first</h2>
   <p>The tutorial spine is <strong>Qwen2 0.5B Instruct</strong> (<code>hf://Qwen/Qwen2-0.5B-Instruct-GGUF/qwen2-0_5b-instruct-q4_k_m.gguf</code>) through the current compiler: 24 layers, embed dim 896, 14 query heads with 2 KV heads (GQA), head dim 64, RoPE theta 1000000, SwiGLU MLP with intermediate size 4864, RMSNorm, tied embeddings, per-tensor mixed quantization (Q5_0 / Q8_0 / Q4_K / Q6_K / F32 across 290 tensors). It exercises the real path: circuit <code>version/v8/circuits/qwen2.json</code>, map-owned call ABIs, the region memory planner, generated C, and the native CLI.</p>
   <p>For a new model, your first deliverable is an <strong>operation inventory</strong>, not a <code>.c</code> file. Identify from the model card, config, and tensor list:</p>
@@ -1394,6 +1417,12 @@
   </div>
   <div class="svg-expand-hint">click / tap the diagram to expand</div>
 
+  <p>Use <code>convert_gguf_to_bump_v8.py --gguf MODEL.gguf --inspect --check-payload</code> on a complete local GGUF
+  to check physical alignment, overlap and file bounds using each tensor's storage type. Strict inspection reports
+  unknown storage sizes as unsupported. Plain inspection can still read a header-only capture. Split archives
+  need a merged source for conversion. The build manifest and circuit auditor reject duplicate JSON keys,
+  including repeated operand names. X-Ray operation replay checks BF16 finiteness even for hash-matching packets.</p>
+  <p>For sharded safetensors, CKE checks every tensor name in the checkpoint index against the header of its declared shard before writing the manifest. Duplicate names across selected shards and unexpected tensors inside an indexed shard fail import. One source tensor may still supply several declared consumers, including tied embedding and output weights. Files outside the selected index are outside this check. For release certification, verify the selected index and files against the pinned publisher revision.</p>
   <p>The inventory table is the deliverable you paste into your PR description. Fill it from the GGUF/safetensors tensor list and the circuit you intend to reuse or extend:</p>
   <div class="mb-table"><table><thead><tr><th>Operation</th><th>Existing provider?</th><th>Same numerical contract?</th><th>Action</th></tr></thead><tbody>
     <tr><td>rmsnorm (eps 1e-6)</td><td><code>rmsnorm_forward_parallel_dispatch</code></td><td>yes - ggml-order reduction, declared in map</td><td>reuse</td></tr>
@@ -2668,6 +2697,212 @@ python3 version/v8/scripts/export_llama_hidden_v8.py \
      Allow about 12 GiB of additional available RAM for the weight-backed replay.</p>
   <pre><code>python -m pytest -q tests/test_v8_sigma_bf16_denoiser_stack.py</code></pre>
 
+  <h3 id="sigma-cache-continuation">Sigma-3B BF16 cache continuation</h3>
+  <p>The fixed-noise replay loads one weight arena and binds three generated entries for
+     clean prefill, clean append, and a guided DDPM step. The denoiser and append
+     entries read the valid BF16 cache rows and the current block through two
+     explicit attention ranges. They use absolute positions and exclude unused
+     cache capacity. The native session publishes the staged K/V rows, cache
+     length, and block IDs after successful evaluation. Rejection and cancellation
+     preserve the last committed state.</p>
+  <p>Use the same checkpoint and LP64 BLAS settings as the denoiser replay above.
+     Allow about 22 GiB of available memory for the weight-backed test.</p>
+  <pre><code>python -m pytest -q tests/test_v8_sigma_native_session.py</code></pre>
+  <p>The Ryzen fixture extends a six-token prompt with two three-token blocks.
+     All 24 conditional token selections match the independent PyTorch calculation.
+     For the second block, maximum latent trajectory error is 0.00480 and maximum
+     appended K/V error is 0.09375. Resetting the prompt and repeating both blocks
+     through direct native dispatch reproduces the token IDs and cache bit for bit.
+     That comparison used a single-owner arena and supplied noise.</p>
+
+  <h4 id="sigma-seeded-generation">Seeded native token generation</h4>
+  <p>Call <code>ck_generate_seeded_diffusion</code> with prompt token IDs,
+     a seed, a descending VP gamma schedule (negative log-SNR), guidance,
+     and a token budget.
+     One loaded bundle accepts any positive prompt length up to its prefill
+     capacity. Causal attention isolates the valid prefix from the padded
+     rows. Only the valid prefix is copied into the cache.</p>
+  <p>The runtime draws an FP64 initial latent and update noise from the
+     SplitMix64 and Box-Muller stream for each block, then drives the generated
+     denoise and append entries. Scratch holds one block of noise and is
+     reused. The budget must be a whole number of blocks and fit alongside
+     the prompt in the cache. After cancellation, the output count describes
+     the committed token prefix. A fresh request starts with a clean cache.</p>
+  <p>The same test command exercises seeded generation and replays CKE's
+     exact samples in an independent PyTorch comparison. RNG repeatability is
+     scoped to the same build and math library. The token-level entry uses
+     a fixed budget. The text harness below adds tokenization and delimiter
+     stopping over that interface.</p>
+
+  <h4 id="sigma-text-harness">Sigma-3B BF16 text harness</h4>
+  <p>Use the pinned Sigma-3B snapshot at revision
+     <code>7eff02e0b72dace46d9084430330c192bf5a4386</code>. The harness verifies
+     the configuration, tokenizer, index, and weight shards. It prepares
+     weights with PyTorch and safetensors at startup, then uses the tokenizer
+     and the generated native session for each request. One process loads
+     one arena and takes one request at a time. Install
+     <code>tokenizers</code> alongside the repository requirements.</p>
+  <pre><code>export CK_BLAS_LIBRARY=/absolute/path/to/lp64-blas.so
+export OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8
+python -m version.v8.scripts.run_sigma_text_v8 \
+  --checkpoint /path/to/sigma3b --threads 8 --seed 41 \
+  --prompt 'The capital of France is' --stop '.' --json</code></pre>
+  <p>Omit <code>--prompt</code> for the REPL, or repeat it to run several
+     requests on the same bundle. Enter <code>:quit</code> to exit. During
+     generation, Ctrl+C cancels at a native step boundary and returns to
+     the REPL. The budget is a whole number of blocks and must fit in the
+     cache with the prompt. Prompt length is bounded by
+     <code>--prompt-capacity</code>. Delimiters are checked between committed
+     blocks and trimmed from the displayed completion. JSON preserves the
+     raw committed token IDs and reports the stopping reason. Use
+     <code>--chat</code> to render each prompt as a single user turn with
+     the verified publisher template. This mode requires <code>jinja2</code>
+     and accepts an optional <code>--system</code> message.</p>
+  <p>The default text profile uses the publisher's 32-token blocks,
+     32 DDIM transitions on the checkpoint's linear VP gamma grid, guidance
+     3.0, score temperature 0.3, and final argmax. The runtime draws only an
+     initial latent per DDIM block. For a shorter CPU smoke test, add
+     <code>--sampler ddpm --block 8 --budget 8 --steps 16 --guidance 1</code>.
+     Use <code>--build-root</code> to retain the generated C, binding manifest,
+     and native library. The default budget is 32 tokens. Requests start
+     with a fresh prompt and stop on text delimiters or the budget.</p>
+  <p>Run the bounded generated and pinned comparisons with the same checkpoint
+     and BLAS settings as the cache replay. The pinned DDIM test compares
+     the FP64 transition on the same operands and compares conditional IDs
+     across same-seed independent PyTorch trajectories. The report includes
+     the latent drift across the two BF16 model executions.</p>
+  <pre><code>python -m pytest -q -rs tests/test_v8_sigma_native_session.py</code></pre>
+
+  <h3 id="drama3-codebook-5-diagnostic">Drama 3 fifth residual-code replay</h3>
+  <p>The isolated-frame test now reports a second PyTorch trajectory that
+     consumes CKE's preceding code IDs. It also replays each recorded operation
+     on the corresponding CKE operands. With the pinned BF16 weights, the fifth
+     code stays different for semantic inputs 2 and 3. Its native IDs are 672
+     and 85, and its same-history PyTorch IDs are 456 and 818.
+     All 1,024 fifth-head scores match exactly on identical hidden states.</p>
+  <p>For input 2, one shared-layer-0 mixing channel rounds to 5.09375 in CKE
+     and 5.125 in PyTorch. The FP64 dot is 5.10937449289, just below the
+     midpoint 5.109375. For input 3, the shared-layer-0 output matches and
+     the first output drift appears in shared layer 1. Its largest
+     same-input gate difference is 0.00390625, and the retained FP64
+     dot is 0.67773434194, just below the midpoint 0.677734375.
+     The fifth residual layer's output maximum error reaches 1.04297
+     and 0.33240, respectively, along the same-history trajectories.</p>
+  <p>Set <code>CK_DRAMA3_TOWER_RANGES</code> to the pinned tower shard ranges
+     and <code>CK_BLAS_LIBRARY</code> to an LP64 BLAS library exporting
+     <code>dgemm_</code>. The pinned test records all stage comparisons,
+     competing scores, and top-two margins in JUnit. It retains BF16 input
+     vectors and weight rows for the early projection differences in
+     <code>same-history-projection-operands.npz</code> under pytest's
+     temporary directory. The full-weight parity gate still fails.
+     The separate frame from text and continuation checks remain open.</p>
+  <pre><code>python -m pytest -q tests/test_v8_drama3_bf16_codebook_frame.py \
+  -o junit_family=legacy --junitxml=/tmp/drama-codebook-parity.xml</code></pre>
+
+  <h4 id="drama3-two-frame-continuation">Text-conditioned tower continuation</h4>
+  <p>Pin the Fish Speech checkout to
+     <code>1ff3c3ed2f80d3106a83909dd25b83129c3d816f</code> and download the
+     Drama 3 checkpoint at <code>78e5ab79e49aa9a25abe8799eff2c4d73a1c3216</code>.
+     The capture command uses the publisher's prompt construction and
+     generation loop. It verifies the checkpoint, tokenizer, and source
+     revisions, then records the two raw frame rows, prompt hidden states,
+     decode hidden rows, per-codebook scores, and each tower layer's BF16 K/V.
+     The CPU diagnostic stores FP8 experts and uses the publisher's eager BF16
+     fallback for the selected experts. It requires sufficient RAM for the
+     roughly 40 GB checkpoint. The publisher also supports a CUDA run.</p>
+  <pre><code>python -m version.v8.tts.capture_drama3_two_frame_reference \
+  --fish-speech /path/to/fish-speech --checkpoint /path/to/drama3 \
+  --output /tmp/drama3-two-frames --text 'Hello, CKE.'
+export CK_DRAMA3_TWO_FRAME_REFERENCE=/tmp/drama3-two-frames
+python -m pytest -q tests/test_v8_drama3_bf16_codebook_frame.py \
+  -k publisher_text_conditioned_tower -o junit_family=legacy \
+  --junitxml=/tmp/drama3-two-frame-parity.xml</code></pre>
+  <p>Install <code>loguru</code>, <code>tokenizers</code>, and the repository
+     requirements in the oracle environment. Set <code>CK_BLAS_LIBRARY</code>
+     and <code>CK_DRAMA3_TOWER_RANGES</code> as above for the generated replay.
+     The two-frame budget is a diagnostic length stop.</p>
+  <p>In prefill, tower row <var>p</var> uses the hidden state for row
+     <var>p</var> and the teacher label for row <var>p+1</var>. A text label
+     selects an explicit zero embedding. The continuation entry consumes
+     a read-only per-layer prefix and returns the current K/V rows in separate
+     buffers. The replay checks both frames with publisher K/V, then with
+     generated prefill and generated K/V carried from frame one. The
+     publisher's backbone hidden rows and raw code IDs remain oracle inputs
+     to the teacher-forced replay. A separate greedy replay selects all nine
+     residual IDs natively and keeps the supplied backbone row, semantic ID,
+     and enrichment. The scores cover all 4,096 residual IDs. The publisher
+     clamps to the codec's smaller residual range at the waveform boundary.</p>
+  <p>On Ryzen, the pinned <code>Hello, CKE.</code> replay with native prefill
+     and native frame-one K/V selected all residual IDs correctly in both frames.
+     Maximum score error was 0.375 and worst RMSE was 0.04406. A hybrid control
+     using publisher prefill and a native frame-one K/V row still fails the
+     exact-ID gate. Its frame-two ninth residual head selects 638 over 213
+     by 0.125, while both receive 21.0 in the publisher output. The replay
+     retains that failure and the original isolated-weight parity gate.</p>
+
+  <h4 id="drama3-native-text-waveform">Native text, frame feedback and waveform</h4>
+  <p>The safetensors importer maps the released Fish Omni text backbone to the
+     hybrid Qwen3.5 circuit. It expands the checkpoint's 128 by 128 E4M3FN
+     expert blocks to BF16, in expert order, while writing the BUMP. The
+     conversion audit accounts for the tower tensors as a separate artifact.
+     The full text payload is about 64.6 GiB.</p>
+  <pre><code>python -m version.v8.scripts.convert_safetensors_to_bump_v8 \
+  --checkpoint /path/to/drama3 --output /path/to/bundle/weights.bump \
+  --config-out /path/to/bundle/config.json \
+  --manifest-out /path/to/bundle/weights_manifest.json</code></pre>
+  <p>Build the converted manifest through ordinary prefill and decode lowering
+     and code generation. The selected BF16 backbone providers need the pinned
+     oneDNN 3.7.1 development library and the MKL and SLEEF symbols from the
+     reference math library. Set <code>CK_ONEDNN_LIBRARY</code>,
+     <code>CK_ONEDNN_INCLUDE</code>, <code>CK_MKL_LIBRARY</code>,
+     <code>CK_SLEEF_LIBRARY</code>, and <code>CK_BLAS_LIBRARY</code> as
+     appropriate for the build and run. The mixed-backed BUMP option avoids
+     copying the entire weights artifact into anonymous memory.</p>
+  <p>When declared, the generated <code>ck_model_decode_prepared_embedding</code>
+     entry accepts one raw FP32 transport row and publishes last-token logits.
+     It checks the row and output extents, nonfinite input and context capacity
+     before decoding. The caller owns token-ID bookkeeping. The generated
+     Drama feedback circuit sends one residual embedding into the backbone and
+     sums the remaining eight in FP32 for the next tower step.</p>
+  <pre><code>python -m pytest -q tests/test_v8_drama3_feedback.py tests/test_v8_prefill_codegen.py</code></pre>
+  <p>On Ryzen, CKE generated the first two frames of <code>Hello, CKE.</code>
+     from text and matched both semantic IDs and all 20 codebook IDs from the
+     pinned publisher capture. Maximum candidate-score differences were 0.25
+     and 0.53125. The diagnostic harness used a deterministic nonrepeating
+     retry and the publisher used stochastic repetition-aware sampling. It
+     loaded the oracle only after generation.</p>
+  <p>A longer native run of the same prompt reached EOS after 41 frames and fed
+     those IDs directly to the generated codec. It produced 83,968 mono PCM
+     samples at 44.1 kHz, or 1.90 seconds of audio. Codec execution took
+     122.05 seconds with eight threads. CKE Whisper transcribed the WAV as
+     <code>Hello CKE.</code> after resampling to 16 kHz. The diagnostic harness schedules the
+     separately generated backbone, feedback, tower and codec entries.
+     The run establishes single-prompt synthesis. Published sampler parity,
+     full-model checkpoint parity and a packaged speech session remain separate
+     acceptance gates.</p>
+  <p>The generated-C harness accepts multiple plain-text requests on one loaded
+     text backbone and tower. Supply the pinned Fish checkpoint including
+     <code>codec.pth</code>, the compiled backbone directory, and the converted
+     weights directory. The harness verifies the source files it opens, uses
+     generated entries for the neural computation and writes one WAV and JSON
+     receipt per completed request.</p>
+  <pre><code>CK_BUMP_FORCE_MIXED=1 python -m version.v8.tts.drama3_native_harness \
+  --checkpoint /path/to/drama3 --bundle /path/to/generated-backbone \
+  --weights /path/to/bump --output /tmp/drama3-acceptance \
+  --text 'Hello, CKE.' --text 'Test complete.' --text 'Hello, CKE.' \
+  --max-frames 2</code></pre>
+  <p>A frame budget of two is a short length-stop test. Use a budget of 96 to
+     exercise natural termination on the pinned phrase. The harness prepares
+     the prompt-prefill and codec arenas for each request geometry. Its
+     synchronous cancellation callback is polled at generated-entry boundaries.
+     Cancellation suppresses WAV publication, and a subsequent request resets
+     decoder and tower state. A long codec call can delay cancellation.</p>
+  <p>On Ryzen, the 26, 24, and 26 token requests produced two frames each.
+     The first and third WAVs were byte-identical. In a separate run, the
+     same session rejected invalid requests, stopped after one generated
+     frame, and recovered to the exact 41-frame EOS WAV from the earlier
+     diagnostic.</p>
+
   <h2 id="xray-diagnosis">11. Diagnose divergence with X-Ray</h2>
   <p>When parity fails, do not poke at tolerances. Walk the decision tree &mdash; each branch names an owner, and the fix lands in that owner's artifact (see <a href="xray.html">the X-Ray page</a> for the full evidence model and capture-neutrality gates):</p>
   <div class="mb-table"><table><thead><tr><th>Observation</th><th>Diagnosis</th><th>Repair</th></tr></thead><tbody>
@@ -2856,6 +3091,20 @@ prefill 32 tok 49.2 ms | decode 1 tok 24.4 ms</code></pre>
   </svg>
   </div>
   <div class="svg-expand-hint">click / tap the diagram to expand</div>
+
+  <h3 id="reverse-native-audit">Trace a checked native entry back to its circuit</h3>
+  <p>For a trusted single-entry bundle, supply the build identity hash from its build receipt.
+  The audit checks the declared operation sequence against call IR, provider maps and the calls
+  parsed from generated C by Clang. It verifies the library hash and embedded identity.</p>
+  <pre class="mb-code">python3 version/v8/scripts/audit_checked_entry_v8.py "$bundle" --identity-sha256 "$pin"
+python3 version/v8/scripts/replay_checked_entry_v8.py "$bundle" --identity-sha256 "$pin" &#92;
+  --arena input-arena.bin --expect output reference-output.bin --output replay-report</pre>
+  <p>The replay runs a two-argument arena entry in a read-only Linux root containing the probe,
+  generated library, loader and permitted C libraries. It checks raw output bytes and retains
+  the process trace and receipt. The nightly fixtures exercise Inkling projections, Drama frame
+  feedback and the BF16 projection used for DaisyRose diagnosis. Multi-entry graphs, fusions
+  and whole-model request loops require separate coverage. A component pass leaves serving,
+  REPL and full-request execution untested.</p>
 
   <h2 id="regression">14. Register regression coverage</h2>
   <p>A bring-up is done when its evidence is <em>registered</em>: wired into targets another engineer (and CI) can run. All targets below were confirmed present in the <code>Makefile</code> at the stated revision (read from source; only the doc-policy subset was executed for this page) <span class="tag tag-source">source-verified</span>:</p>
@@ -3200,7 +3449,7 @@ prefill 32 tok 49.2 ms | decode 1 tok 24.4 ms</code></pre>
             </div>
             <div style="text-align: right;">
                 <p style="color: #606060; font-size: 0.75rem; margin: 0;">Static docs · C-first execution</p>
-                <p style="color: #606060; font-size: 0.75rem; margin: 0.5rem 0 0 0;">2026-11-27</p>
+                <p style="color: #606060; font-size: 0.75rem; margin: 0.5rem 0 0 0;">2026-12-02</p>
             </div>
         </div>
     </footer>

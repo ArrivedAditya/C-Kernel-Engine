@@ -1,0 +1,47 @@
+<!-- TITLE: Karpo Decision Readout Training -->
+<!-- NAV: decisions -->
+
+<h1>Karpo Decision 0.8B readout training</h1>
+<p>CKE’s v8 training authoring uses the checked FP32 projection and a
+mean cross-entropy loss over each question’s allowed option prefix. Reused
+option columns contribute to the same trainable readout rows. The runtime
+receives marker features and per-question counts and labels through typed
+inputs. It updates the readout with generated backward code and native AdamW.</p>
+<p>A focused P3 run exercised five updates against PyTorch. The released
+255 by 1,024 readout, with two publisher-captured marker rows and fixed test
+labels, went from 5.5687 loss to zero at FP32 output precision. Every
+gradient, AdamW moment and updated weight matched the test bounds.
+A rejected option count preserved the parameter snapshot and step counter.
+The generated evaluator reproduced the loss after loading the trained
+weight snapshot into a reinitialized runtime.</p>
+<p>The test uses a single fitted fixture. Held-out quality, checkpoint
+continuation, and gradients through the backbone remain open.</p>
+<pre><code>make build/libckernel_engine.so
+CK_KARPO_TRAINING_ASSETS=/path/to/verified-assets \
+  python -m pytest -q -s tests/test_v8_prefix_loss_training.py</code></pre>
+<p>The optional asset directory contains <code>readout.safetensors</code>
+and the retained <code>markers.npz</code> from the Karpo publisher capture
+using Transformers 5.17 and PyTorch 2.13 CPU. The test checks both hashes.
+Ordinary nightly runs the synthetic generated training case.</p>
+
+<h2>Train from a fresh labeled text request</h2>
+<p>The text harness can provide marker rows directly from the released
+generated backbone. The training command reads a JSON object with
+<code>request</code> in the publisher format and <code>answers</code>
+mapping every question ID to an allowed option ID. It runs native
+AdamW on the FP32 readout and exports a Safetensors weight file.</p>
+<pre><code>python -m version.v8.decision.train_karpo_readout \
+  --checkpoint /path/to/release --publisher /path/to/pinned/source \
+  --bundle /path/to/native-bundle --weights /path/to/weight-bump \
+  --record labeled.json --build-dir /tmp/karpo-train \
+  --output /tmp/karpo-trained.safetensors --steps 5 --learning-rate 0.001</code></pre>
+<p>Pass <code>--trained-readout /tmp/karpo-trained.safetensors</code>
+to <code>version.v8.decision.run_karpo_text_harness</code> with the same
+backbone. The report prints training-record loss before and after
+updating. This diagnostic fits one labeled text record and exports
+weights for inference.</p>
+<p>On Ryzen the one-step loss went from 0.00828185 to 0.00381396.
+Gradient maximum absolute error against PyTorch on identical backbone
+features was 1.30e-7. A fresh inference session reproduced the new scores
+on a second request and the same backbone rows bit for bit. An invalid
+label preserved weights and the optimizer step counter.</p>
