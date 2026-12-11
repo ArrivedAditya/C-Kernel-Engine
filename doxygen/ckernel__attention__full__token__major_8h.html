@@ -133,6 +133,7 @@ $(function(){initNavTree('ckernel__attention__full__token__major_8h.html','','')
 <tr class="heading"><td colspan="2"><h2 id="header-func-members" class="groupheader"><a id="func-members" name="func-members"></a>
 Functions</h2></td></tr>
 <tr class="memitem:a7766d95d151d632c2ecb0d91deae8a80" id="r_a7766d95d151d632c2ecb0d91deae8a80"><td class="memItemLeft" align="right" valign="top">int&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a7766d95d151d632c2ecb0d91deae8a80">attention_full_token_major_f32_checked</a> (const float *query, size_t query_elements, const float *key, size_t key_elements, const float *value, size_t value_elements, float *output, size_t output_elements, float *scratch, size_t scratch_bytes, size_t tokens, size_t heads, size_t head_dim)</td></tr>
+<tr class="memitem:a75eb15aa5fe0f56ad327c524ff400d03" id="r_a75eb15aa5fe0f56ad327c524ff400d03"><td class="memItemLeft" align="right" valign="top">int&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a75eb15aa5fe0f56ad327c524ff400d03">attention_full_token_major_online_bf16_exp_checked</a> (const float *query, size_t query_elements, const float *key, size_t key_elements, const float *value, size_t value_elements, float *output, size_t output_elements, float *scratch, size_t scratch_bytes, size_t tokens, size_t heads, size_t head_dim)</td></tr>
 </table>
 <a name="doc-func-members" id="doc-func-members"></a><h2 id="header-doc-func-members" class="groupheader">Function Documentation</h2>
 <a id="a7766d95d151d632c2ecb0d91deae8a80" name="a7766d95d151d632c2ecb0d91deae8a80"></a>
@@ -272,6 +273,116 @@ Functions</h2></td></tr>
 <div class="ttc" id="atokenizer_8h_html_a86dbad16ac00b8aa3c450398e4f8b741"><div class="ttname"><a href="tokenizer_8h.html#a86dbad16ac00b8aa3c450398e4f8b741">score</a></div><div class="ttdeci">int32_t float * score</div><div class="ttdef"><b>Definition</b> <a href="tokenizer_8h_source.html#l00329">tokenizer.h:329</a></div></div>
 </div><!-- fragment -->
 <p class="reference">References <a class="el" href="attention__full__token__major_8c_source.html#l00007">checked_geometry()</a>, <a class="el" href="audio__spectral__head_8c_source.html#l00006">product()</a>, and <a class="el" href="tokenizer_8h_source.html#l00329">score</a>.</p>
+
+</div>
+</div>
+<a id="a75eb15aa5fe0f56ad327c524ff400d03" name="a75eb15aa5fe0f56ad327c524ff400d03"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a75eb15aa5fe0f56ad327c524ff400d03">&#9670;&#160;</a></span>attention_full_token_major_online_bf16_exp_checked()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">int attention_full_token_major_online_bf16_exp_checked </td>
+          <td>(</td>
+          <td class="paramtype">const float *</td>          <td class="paramname"><span class="paramname"><em>query</em></span>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">size_t</td>          <td class="paramname"><span class="paramname"><em>query_elements</em></span>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const float *</td>          <td class="paramname"><span class="paramname"><em>key</em></span>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">size_t</td>          <td class="paramname"><span class="paramname"><em>key_elements</em></span>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const float *</td>          <td class="paramname"><span class="paramname"><em>value</em></span>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">size_t</td>          <td class="paramname"><span class="paramname"><em>value_elements</em></span>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">float *</td>          <td class="paramname"><span class="paramname"><em>output</em></span>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">size_t</td>          <td class="paramname"><span class="paramname"><em>output_elements</em></span>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">float *</td>          <td class="paramname"><span class="paramname"><em>scratch</em></span>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">size_t</td>          <td class="paramname"><span class="paramname"><em>scratch_bytes</em></span>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">size_t</td>          <td class="paramname"><span class="paramname"><em>tokens</em></span>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">size_t</td>          <td class="paramname"><span class="paramname"><em>heads</em></span>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">size_t</td>          <td class="paramname"><span class="paramname"><em>head_dim</em></span>&#160;)</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p class="definition">Definition at line <a class="el" href="attention__full__token__major__online_8c_source.html#l00113">113</a> of file <a class="el" href="attention__full__token__major__online_8c_source.html">attention_full_token_major_online.c</a>.</p>
+<div class="fragment"><div class="line"><span class="lineno">  117</span>{</div>
+<div class="line"><span class="lineno">  118</span>    <span class="keywordtype">size_t</span> width, elements;</div>
+<div class="line"><span class="lineno">  119</span>    <span class="keywordflow">if</span> (!<a class="code hl_function" href="attention__full__token__major__online_8c.html#a0dc7d6130a8a8a3b4c6dea583138c301">checked_geometry</a>(tokens, heads, head_dim, &amp;width, &amp;elements) ||</div>
+<div class="line"><span class="lineno">  120</span>        elements &gt; scratch_bytes/<span class="keyword">sizeof</span>(<span class="keywordtype">float</span>) ||</div>
+<div class="line"><span class="lineno">  121</span>        query_elements &lt; elements || key_elements &lt; elements ||</div>
+<div class="line"><span class="lineno">  122</span>        value_elements &lt; elements || output_elements &lt; elements ||</div>
+<div class="line"><span class="lineno">  123</span>        !<a class="code hl_function" href="attention__full__token__major__online_8c.html#afdbbd3378b08dd060be0062b0eb36095">float_region</a>(output,elements) || !<a class="code hl_function" href="attention__full__token__major__online_8c.html#afdbbd3378b08dd060be0062b0eb36095">float_region</a>(scratch,elements) ||</div>
+<div class="line"><span class="lineno">  124</span>        <a class="code hl_function" href="attention__full__token__major__online_8c.html#a2bbd33e8e906966f88c259532b118801">float_overlap</a>(output,elements,scratch,elements))</div>
+<div class="line"><span class="lineno">  125</span>        <span class="keywordflow">return</span> -1;</div>
+<div class="line"><span class="lineno">  126</span>    <span class="keyword">const</span> <span class="keywordtype">float</span> *inputs[] = {query,key,value};</div>
+<div class="line"><span class="lineno">  127</span>    <span class="keywordflow">for</span> (<span class="keywordtype">size_t</span> j = 0; j &lt; 3; ++j) {</div>
+<div class="line"><span class="lineno">  128</span>        <span class="keywordflow">if</span> (!<a class="code hl_function" href="attention__full__token__major__online_8c.html#afdbbd3378b08dd060be0062b0eb36095">float_region</a>(inputs[j],elements) || <a class="code hl_function" href="attention__full__token__major__online_8c.html#a2bbd33e8e906966f88c259532b118801">float_overlap</a>(output,elements,inputs[j],elements) ||</div>
+<div class="line"><span class="lineno">  129</span>            <a class="code hl_function" href="attention__full__token__major__online_8c.html#a2bbd33e8e906966f88c259532b118801">float_overlap</a>(scratch,elements,inputs[j],elements))</div>
+<div class="line"><span class="lineno">  130</span>            <span class="keywordflow">return</span> -1;</div>
+<div class="line"><span class="lineno">  131</span>        <span class="keywordflow">for</span> (<span class="keywordtype">size_t</span> i = 0; i &lt; elements; ++i)</div>
+<div class="line"><span class="lineno">  132</span>            <span class="keywordflow">if</span> (!isfinite(inputs[j][i])) <span class="keywordflow">return</span> -1;</div>
+<div class="line"><span class="lineno">  133</span>    }</div>
+<div class="line"><span class="lineno">  134</span>    <span class="keyword">struct </span>online_attention_job job = {query,key,value,scratch,tokens,heads,head_dim,width,</div>
+<div class="line"><span class="lineno">  135</span>                                       1.0/sqrt((<span class="keywordtype">double</span>)head_dim),0};</div>
+<div class="line"><span class="lineno">  136</span>    <a class="code hl_function" href="checked__parallel_8h.html#a7081faaa75564b9eb08d0e433cd84f9b">ck_checked_parallel_for</a>(tokens*heads,4,<a class="code hl_function" href="attention__full__token__major__online_8c.html#a1f085839e52ffa153eedeb904d7c04f5">online_attention_rows</a>,&amp;job);</div>
+<div class="line"><span class="lineno">  137</span>    <span class="keywordflow">if</span> (atomic_load_explicit(&amp;job.failed,memory_order_relaxed))</div>
+<div class="line"><span class="lineno">  138</span>        <span class="keywordflow">return</span> -1;</div>
+<div class="line"><span class="lineno">  139</span>    memcpy(output,scratch,elements*<span class="keyword">sizeof</span>(<span class="keywordtype">float</span>));</div>
+<div class="line"><span class="lineno">  140</span>    <span class="keywordflow">return</span> 0;</div>
+<div class="line"><span class="lineno">  141</span>}</div>
+<div class="ttc" id="aattention__full__token__major__online_8c_html_a0dc7d6130a8a8a3b4c6dea583138c301"><div class="ttname"><a href="attention__full__token__major__online_8c.html#a0dc7d6130a8a8a3b4c6dea583138c301">checked_geometry</a></div><div class="ttdeci">static int checked_geometry(size_t tokens, size_t heads, size_t head_dim, size_t *width, size_t *elements)</div><div class="ttdef"><b>Definition</b> <a href="attention__full__token__major__online_8c_source.html#l00012">attention_full_token_major_online.c:12</a></div></div>
+<div class="ttc" id="aattention__full__token__major__online_8c_html_a1f085839e52ffa153eedeb904d7c04f5"><div class="ttname"><a href="attention__full__token__major__online_8c.html#a1f085839e52ffa153eedeb904d7c04f5">online_attention_rows</a></div><div class="ttdeci">static void online_attention_rows(size_t begin, size_t end, void *opaque)</div><div class="ttdef"><b>Definition</b> <a href="attention__full__token__major__online_8c_source.html#l00057">attention_full_token_major_online.c:57</a></div></div>
+<div class="ttc" id="aattention__full__token__major__online_8c_html_a2bbd33e8e906966f88c259532b118801"><div class="ttname"><a href="attention__full__token__major__online_8c.html#a2bbd33e8e906966f88c259532b118801">float_overlap</a></div><div class="ttdeci">static int float_overlap(const float *a, size_t ac, const float *b, size_t bc)</div><div class="ttdef"><b>Definition</b> <a href="attention__full__token__major__online_8c_source.html#l00041">attention_full_token_major_online.c:41</a></div></div>
+<div class="ttc" id="aattention__full__token__major__online_8c_html_afdbbd3378b08dd060be0062b0eb36095"><div class="ttname"><a href="attention__full__token__major__online_8c.html#afdbbd3378b08dd060be0062b0eb36095">float_region</a></div><div class="ttdeci">static int float_region(const float *ptr, size_t count)</div><div class="ttdef"><b>Definition</b> <a href="attention__full__token__major__online_8c_source.html#l00035">attention_full_token_major_online.c:35</a></div></div>
+<div class="ttc" id="achecked__parallel_8h_html_a7081faaa75564b9eb08d0e433cd84f9b"><div class="ttname"><a href="checked__parallel_8h.html#a7081faaa75564b9eb08d0e433cd84f9b">ck_checked_parallel_for</a></div><div class="ttdeci">static void ck_checked_parallel_for(size_t count, int grain, ck_checked_range_fn fn, void *args)</div><div class="ttdef"><b>Definition</b> <a href="checked__parallel_8h_source.html#l00024">checked_parallel.h:24</a></div></div>
+</div><!-- fragment -->
+<p class="reference">References <a class="el" href="attention__full__token__major__online_8c_source.html#l00012">checked_geometry()</a>, <a class="el" href="checked__parallel_8h_source.html#l00024">ck_checked_parallel_for()</a>, <a class="el" href="attention__full__token__major__online_8c_source.html#l00041">float_overlap()</a>, <a class="el" href="attention__full__token__major__online_8c_source.html#l00035">float_region()</a>, and <a class="el" href="attention__full__token__major__online_8c_source.html#l00057">online_attention_rows()</a>.</p>
 
 </div>
 </div>

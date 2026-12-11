@@ -1547,6 +1547,86 @@ python3 version/v8/scripts/xray_layer_output_sweep_v8.py \
   Generated regression coverage also checks KV, all convolution histories,
   and append after using the single-row export.</p>
 
+
+  <h3 id="unlimited-ocr-reader">Read a document with Unlimited-OCR</h3>
+  <p>From the repository root on Linux, use the v8 Python environment with Pillow, tokenizers
+  and a C compiler. Download the two pinned publisher files once. Set the work directory to a
+  disk with at least 16 GiB free for temporary generated stages and arenas, in addition to the
+  checkpoint. The runner verifies both file hashes before building.</p>
+  <pre class="mb-code"><code>hf download baidu/Unlimited-OCR model.safetensors tokenizer.json &#92;
+    --revision 8249d20b2822a7d8a4c22c8d8c9069b5ac36bda3 --local-dir ./unlimited-ocr-checkpoint
+mkdir -p ./ocr-work
+CK_NUM_THREADS=8 python -m version.v8.scripts.unlimited_ocr_reader_v8 &#92;
+    --checkpoint ./unlimited-ocr-checkpoint --work-dir ./ocr-work document.png</code></pre>
+  <p>The command writes one JSON line per image with raw decoded text (including layout markup),
+  token IDs, token count including EOS when present, and the stop reason. <code>--max-tokens</code>
+  accepts 1–160 (default 160). A <code>budget</code> stop can leave a partial answer.
+  Timings start at image open and exclude the once-per-process model build and load.
+  Supply additional image paths to reuse the five loaded generated C stages. Python handles
+  image preparation, stage handoffs, greedy token selection and detokenization.</p>
+  <p>For the pinned receipt regression, add <code>--vertical-border 128</code> and use
+  <code>tests/fixtures/nano_vl_ocr/receipt.png</code>. The option adds 128 pixels above and below
+  each input before the aspect-preserving resize. Ordinary documents use the default zero border.
+  To run the receipt, cheque, receipt state-reuse test, set
+  <code>CK_UNLIMITED_OCR_READER_CHECKPOINT</code> to the absolute checkpoint directory and run
+  <code>python -m pytest tests/test_v8_unlimited_ocr_prefill_logits.py -k reader_reuses --basetemp ./ocr-work/pytest-reader</code>
+  with a dedicated disposable pytest directory.</p>
+
+  <h3 id="tabpfn-v1">TabPFN v1 numeric table classification</h3>
+  <p>The v8 circuit compiles the original PriorLabs epoch-42 classifier with 12 transformer layers.
+  Choose the number of labeled and query rows at build time. One loaded bundle accepts different
+  finite numeric tables of that shape, with 1–100 features and 2–10 integer classes indexed from zero.
+  The tested preset uses one ensemble member, training-only normalization, no power transform
+  and no feature or class rotation. Query rows attend only to labeled rows.</p>
+  <pre class="mb-code"><code>git clone --depth 1 -b tabpfn_v1 https://github.com/PriorLabs/TabPFN upstream-tabpfn
+export CK_TABPFN_V1_CHECKPOINT="$PWD/upstream-tabpfn/tabpfn/models_diff/prior_diff_real_checkpoint_n_0_epoch_42.cpkt"
+python version/v8/tabular/tabpfn_v1.py "$CK_TABPFN_V1_CHECKPOINT" bundle --train 12 --queries 3
+bundle/classify bundle/weights.arena table.txt</code></pre>
+  <p>The first two integers in the whitespace-separated table are the feature count and class count.
+  Each training row starts with its class index followed by the feature values. Query rows contain
+  only feature values. The native executable emits one probability row per query in class-index order.
+  Supply several file paths to reuse loaded weights, or supply <code>--logits</code> before the arena
+  path for all ten raw scores. The build writes the circuit, lowered calls, layout and generated C.</p>
+  <p>The default build uses CKE's checked FP64-accumulating projection. For a separate optimized bundle,
+  pass <code>--sgemm</code> and set <code>CK_BLAS_LIBRARY</code> to an LP64 CPU library exporting
+  <code>cblas_sgemm</code> at inference. The fast provider uses FP32 BLAS accumulation.
+  For FP32 attention and vector erf GELU as well, build with <code>--fast-fp32</code>.
+  This option requires the same LP64 library to export <code>vsErf</code> (tested with Intel oneMKL).
+  The packaged executable runs without Python. On an i7-14700T pinned to one P-core, at
+  64 labeled rows and 16 queries, median warm prepared-input latency was 47.9 ms, versus
+  114.8 ms with <code>--sgemm</code>, 52.5 ms with publisher PyTorch, and 43.8 ms with ONNX Runtime.
+  Across 12 Iris and 12 digits tables, all 228 native FP32 decisions matched the publisher.
+  The tested ONNX dynamic INT8 export changed 202 decisions. These measurements exclude table
+  preparation and weight loading. Reproduce the released-weight gate with
+  <code>python -m pytest -q tests/test_v8_tabpfn_v1.py</code> and the checkpoint environment above.
+  Set <code>CK_TABPFN_V1_ORACLE</code> to the publisher checkout at
+  <code>bef0cf257f3c4c519a2f8e301e0b81a26ae73aff</code> for independent reference replay.
+  Coverage comprises two small datasets from scikit-learn (Iris and Wisconsin Diagnostic Breast Cancer).
+  Generalization accuracy, larger table throughput, regression, newer checkpoints and the default
+  publisher ensemble each require additional evidence.</p>
+
+  <h4>Four-core prediction on labeled tables</h4>
+  <p>Build with <code>--packed-fp32 --target-isa avx2_fma</code> on P3 or
+  <code>--packed-fp32 --target-isa avx512_vnni</code> on the tested Zen 5 Ryzen.
+  The build stores 74 dense projections in output panels, each containing two input-major
+  groups of 16 FP32 weights per input channel. Predictions reuse the stored weights directly.
+  The CKE pool partitions the output columns and the independent rows of attention, GELU
+  and normalization. Set <code>CK_NUM_THREADS=4</code>, <code>MKL_THREADING_LAYER=SEQUENTIAL</code>
+  and point <code>CK_BLAS_LIBRARY</code> at LP64 oneMKL for the remaining math.</p>
+  <p>On four physical cores, 64 labeled rows plus 16 queries took a median 16.55 ms
+  on P3 and 6.35 ms on Ryzen. Earlier CKE FP32 took 21.33 and 19.04 ms in the same
+  comparisons. PyTorch took 18.79 and 16.31 ms, and ONNX Runtime took 13.02 and 6.47 ms.
+  These warm prepared-input timings exclude loading and text parsing. For 12 labeled rows
+  plus three queries, packed CKE p95 was 4.95 ms on P3 and 2.39 ms on Ryzen.</p>
+  <p>To repeat the raw-table test, build one bundle per row split with the flag above.
+  The replay writes each input table and a JSON record containing the prediction, independent
+  reference decision, held-out label and numerical errors. Four seeds for each split cover Iris,
+  Wine, Breast Cancer, Digits, generated clusters and XOR. Both hosts reproduced all 456
+  publisher decisions; 411 matched the labels.</p>
+  <pre class="mb-code"><code>python benchmarks/bench_tabpfn_tables.py --oracle upstream-tabpfn \
+    --checkpoint "$CK_TABPFN_V1_CHECKPOINT" --bundle12 bundle-12 --bundle64 bundle-64 \
+    --output tabpfn-table-results</code></pre>
+
   <h2 id="lowering">9. Run lowering and inspect the generated C</h2>
   <p>The verified entry point is the wrapper <code>version/v8/scripts/cks-v8-run</code> (it selects a Python, checks requirements, and drives <code>ck_run_v8.py</code>). The full pipeline, exactly as run for this page <span class="tag tag-executed">executed</span>:</p>
   <pre class="mb-code"><code>version/v8/scripts/cks-v8-run run \
@@ -1577,6 +1657,18 @@ stop: eos token 151645</code></pre>
   </tbody></table></div>
   <p>The annotated call from section 6 is the pattern for reading any generated op: which input buffer (<code>A_EMBEDDED_INPUT</code>, the region the previous op wrote), why this offset (planner-assigned, compiled as a <code>#define</code>), why this stride (declared layout in the map), which provider (map <code>impl.function</code>, here <code>rmsnorm_forward_parallel_dispatch</code>), where each dim came from (<code>dim:seq_len</code> &rarr; <code>1</code> in decode, <code>dim:embed_dim</code> &rarr; <code>896</code> from GGUF metadata), which workspace region (map <code>scratch</code> &rarr; planner region), which state is read/modified (KV cache ops declare their append semantics).</p>
   <p>The <strong>IR visualizer</strong> renders this interactively &mdash; operations, selected providers, memory offsets &mdash; including the &ldquo;Explain this operation&rdquo; panel (merged in #502) that renders why a provider was considered or rejected. Launch it with <code>--generate-visualizer</code> or <code>python3 version/v8/tools/open_ir_visualizer_v8.py --list</code>. If compilation needs a semantic feature the IR cannot express, the fix is extending the operation/lowering contract (circuit + schema + resolver + tests) &mdash; never a Python model loop as a production fallback.</p>
+
+  <h3>Diagnosing attention geometry before replay</h3>
+  <p>For split Q/K/V and packed QKV projections with logical shapes in the manifest,
+    IR1 checks the matrix axes and bias length against the layer geometry. A fault names the layer,
+    operation, tensor, observed shape and expected shape. Check the source tensor mapping and the
+    per-layer head counts first. Compact KV planning also checks the physical intervals for
+    independent producers and the source of an explicitly shared cache.</p>
+  <p>Run <code>make v8-provider-circuits</code> to exercise the compiler checks and the tiny generated
+    FP32 attention graph. The graph tests all eight Q/K/V bias choices and compares interleaved
+    caller-owned arenas with an independent softmax reference. The numerical nightly also checks
+    FP32, FP16 and BF16 cache stores. A new model still needs its own mask, position and
+    numerical-contract evidence, especially where tensors with identical shapes could be swapped.</p>
 
   <h2 id="oracle">10. Establish oracle parity &mdash; two separate paths</h2>
   <p>Certification compares the generated runtime against an independently executed reference. CKE maintains two oracle families, and they are <strong>not interchangeable at every boundary</strong>: PyTorch/Transformers and llama.cpp can embody different numerical contracts (llama.cpp's vector-exp SwiGLU vs libm, different reduction orders, different quantization dequant paths). Pick the oracle whose contract your circuit declares &mdash; Qwen2's SwiGLU contract names llama.cpp arithmetic explicitly.</p>

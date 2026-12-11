@@ -1174,6 +1174,22 @@
   for output_tile:
     compute multiple tokens x multiple output rows together</code></pre>
 
+  <h2>Nemotron-H Gated RMSNorm</h2>
+  <p>
+    The generated Nemotron Nano 9B v2 prefill calls gated RMSNorm after the Mamba scan. In a Ryzen trace
+    at 1,024 tokens, this stage alone spent 2.24 seconds across 27 calls. Each row is independent,
+    so the existing CKE worker pool can distribute row ranges without changing the sum of squares in
+    any group. With disjoint buffers, the kernel stores the gated values briefly in the output buffer
+    and reuses them during normalization. It requires no added workspace.
+  </p>
+  <p>
+    With the same Q5 projection build in both lanes, three alternating Ryzen trials reduced median
+    generated prefill from 13.15 to 11.14 seconds. The 1K prefill and 32 forced decode steps matched the
+    CKE baseline on full logits and live KV, convolution, and SSM state. The 128-token timings varied
+    in both directions. P3 also matched the baseline exactly, with mixed 1K full-model timings.
+    This change targets the Mamba stage selected by Nemotron-H.
+  </p>
+
   <h2>Exact Split-Min M-Reuse Result</h2>
   <p>
     The promoted Qwen3-VL path does not use the older interleaved minimum-correction kernel. It keeps two FP32 accumulators per output, traverses K blocks in ascending order, performs one final value-minus-minimum subtraction, and applies bias afterward. Only independent output scheduling changes. Complete four-row groups follow the repacked GEMM contract; residual rows continue through the distinct repacked GEMV contract.
@@ -1223,6 +1239,20 @@ make profile-v8-prefill-perf-stat</code></pre>
     Local tests showed only a small and noisy improvement. That is expected: 2D scheduling creates better work distribution, but the hot loop still computes one output value at a time.
     The x8 layout fixed the more important part first: reuse one activation chunk across multiple output lanes.
     The next step is a true token-tile/output-tile microkernel.
+  </p>
+
+  <h2>Gemma 3 Sliding Attention Value Window</h2>
+  <p>
+    The regular sliding provider preserves the existing score and softmax reductions. Value
+    accumulation skips fully masked vector groups and retains the original lane assignment.
+    Decode scans the omitted values to verify their FP16 conversion stays finite before skipping
+    their transpose. The full path covers nonfinite values, FP16 overflow, and debug captures.
+  </p>
+  <p>
+    The paired P3 Gemma 3 270M Q4_K_M trial at 8,192 tokens moved from 52.87 to 21.18 seconds
+    in prefill and from 157.23 to 60.85 ms per decode token. Q5_K_M and the tested Unsloth
+    UD-Q4_K_XL artifact also improved. Each replay matched its original CKE full logits and
+    live state through 32 continuation tokens.
   </p>
 
   <h2>Exact Qwen Recurrent Q/K Normalization Parallelism</h2>
@@ -1294,6 +1324,44 @@ make profile-v8-prefill-perf-stat</code></pre>
     full-model, and matched llama.cpp end-to-end measurements remain open.
   </p>
 
+  <h2>Exact Q5_0 Projection Tiles</h2>
+  <p>
+    The existing two- and four-token Q5_0 prefill tiles unpack weight blocks in
+    256-bit registers. Their dot products retain four integer products per FP32
+    lane, the original block accumulation order, and the existing bias and tail
+    behavior. Builds with VNNI use its byte dot instruction. AVX2 builds use
+    pairwise multiply-adds for the same integer reduction.
+  </p>
+  <p>
+    On the pinned Ryzen Nemotron Nano 9B v2 Q4_K_M bundle, the three 1,024-token
+    pairs reduced median generated-C prefill from 18.54 s to 15.26 s. A separate
+    trace timed 64 raw Q5 projections at 11.10 s before the change and 6.79 s
+    after it. These are resident, same-runtime comparisons with full logits and
+    declared sequence state held byte-identical.
+  </p>
+
+  <h2>Cache-Sized Raw Q5_0 Prefill Tiles</h2>
+  <p>
+    For wide raw Q5_0 projections with long batches, a four-token job used to traverse the entire
+    output dimension. A 32-token by 64-output job revisits a smaller weight panel across eight
+    microkernel groups. Each job owns a disjoint output rectangle and keeps every dot product's
+    reduction order. The small-batch provider and model-owned prepared-weight path retain their
+    existing scheduling.
+  </p>
+  <p>
+    In three matched Ryzen runs of generated Nemotron Nano 9B v2 at 1,024 tokens, median prefill
+    moved from 11.83 to 10.37 seconds with identical projection and gated RMSNorm arithmetic in
+    both lanes. All full logit rows and live state matched through 32 forced decode steps. The
+    numerical comparison also exercised uneven row and column tails.
+  </p>
+  <p>
+    An experimental wider AVX-512 dot kernel lowered that median to 9.86 seconds in the same run
+    but was accompanied by higher decode latency. The scheduling change here uses the existing
+    dot kernel and is opt-in with <code>CK_FORCE_Q5_0_2D_PREFILL=1</code>. In the P3 trial,
+    the isolated projection improved at measured shapes, while the full-model result has not
+    established a repeatable gain.
+  </p>
+
   <h2>Measurement Contract</h2>
   <p>
     Use the safe perf lane for routine iteration:
@@ -1303,6 +1371,14 @@ make profile-v8-prefill-perf-stat</code></pre>
   <p>
     The report records prefill/decode tok/s, milliseconds, cycles, instructions, IPC, cache misses, cache miss rate, and context switches.
     This is the default lane because VTune/Advisor deep collection can load kernel drivers that destabilized the local Linux profiling host.
+  </p>
+
+  <p>
+    The family lab checks each model's context capacity against its prompt and decode reserve.
+    When a model cannot fit a requested case, the JSON and HTML reports record the unavailable
+    row and the sweep continues with eligible models. A 32,768-token bundle has room for
+    a shorter prompt followed by generation. A full 32,768-token prefill requires extra capacity
+    for the continuation.
   </p>
 
   <h2>Promotion Rule</h2>
@@ -1589,7 +1665,7 @@ make profile-v8-prefill-perf-stat</code></pre>
             </div>
             <div style="text-align: right;">
                 <p style="color: #606060; font-size: 0.75rem; margin: 0;">Static docs · C-first execution</p>
-                <p style="color: #606060; font-size: 0.75rem; margin: 0.5rem 0 0 0;">2026-12-02</p>
+                <p style="color: #606060; font-size: 0.75rem; margin: 0.5rem 0 0 0;">2026-12-11</p>
             </div>
         </div>
     </footer>

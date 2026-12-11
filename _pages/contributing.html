@@ -155,7 +155,7 @@
 <h3>Updating a stacked provider PR</h3>
 <p>After a parent lands, verify the child targets the intended branch and its diff contains the remaining feature changes.
 Resolve source declarations first, then run <code>make v8-regenerate-provider-inventories</code> to rebuild the kernel registry,
-dispatch policy and training ledger. Review and stage those outputs. Reconcile ABI counts against the providers added or removed.</p>
+dispatch policy, training ledger and serving coverage inventory. Changes to a shared serving profile update every referencing circuit’s recorded hash. Review and stage those outputs. Reconcile ABI counts against the providers added or removed.</p>
 <p>The <strong>Integrated provider inventories</strong> check exercises the combined PR and base, including stacked PRs.
 It verifies generated inventories, ownership evidence, ABI counts and compiler dispatch contracts. Resolve textual conflicts
 before GitHub can construct the merge being tested.</p>
@@ -214,6 +214,11 @@ python3 -m pytest tests/test_v8_numerical_execution_contracts.py</code></pre>
   <li>Release notes credit the contributor and link the pull request when a change affects a supported workflow.</li>
 </ul>
 
+<h2>Check v8 providers before pushing</h2>
+<p>For a provider, circuit, importer or training change, use the same asset-free contract checks as the GitHub provider-integration job. Fetch the target branch first. With the project Python environment active, run the following after committing your changes.</p>
+<pre><code>git fetch origin main
+scripts/check-provider-merge.sh origin/main HEAD</code></pre>
+<p>For a stacked PR, supply its actual base ref. The check prints both revisions and tests their proposed merge in a disposable worktree. It leaves local edits and regenerated files in your working copy alone. To check the current checkout directly, run <code>make PYTHON=python v8-provider-integration</code> in a clean tree. Install NumPy, pytest, safetensors and jsonschema as in CI. Re-run after the base moves.</p>
 <h2>Where To Go Next</h2>
 
 <div class="contrib-grid">
