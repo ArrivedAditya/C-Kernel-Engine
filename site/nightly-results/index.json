@@ -1,21 +1,21 @@
 {
-  "updated": "2026-12-11T12:48:09.824051Z",
+  "updated": "2026-12-11T20:43:12.221704Z",
   "reports": [
     {
       "date": "2026-12-11",
       "file": "report-2026-12-11.json",
       "summary": {
         "total": 560,
-        "passed": 518,
+        "passed": 519,
         "failed": 7,
-        "skipped": 35,
+        "skipped": 34,
         "timeout": 0,
-        "sub_tests_total": 2849,
-        "sub_tests_passed": 2505,
+        "sub_tests_total": 2847,
+        "sub_tests_passed": 2504,
         "sub_tests_failed": 35,
-        "sub_tests_not_tested": 309
+        "sub_tests_not_tested": 308
       },
-      "duration_sec": 8973.80454492569
+      "duration_sec": 9668.964294433594
     },
     {
       "date": "2026-12-10",
