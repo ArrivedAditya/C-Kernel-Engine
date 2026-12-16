@@ -1,6 +1,22 @@
 {
-  "updated": "2026-12-14T21:03:32.262420Z",
+  "updated": "2026-12-16T00:52:10.263024Z",
   "reports": [
+    {
+      "date": "2026-12-16",
+      "file": "report-2026-12-16.json",
+      "summary": {
+        "total": 560,
+        "passed": 519,
+        "failed": 7,
+        "skipped": 34,
+        "timeout": 0,
+        "sub_tests_total": 2849,
+        "sub_tests_passed": 2506,
+        "sub_tests_failed": 35,
+        "sub_tests_not_tested": 308
+      },
+      "duration_sec": 11493.273029565811
+    },
     {
       "date": "2026-12-14",
       "file": "report-2026-12-14.json",
@@ -464,22 +480,6 @@
         "sub_tests_not_tested": 136
       },
       "duration_sec": 4748.498493432999
-    },
-    {
-      "date": "2026-11-15",
-      "file": "report-2026-11-15.json",
-      "summary": {
-        "total": 408,
-        "passed": 270,
-        "failed": 98,
-        "skipped": 40,
-        "timeout": 0,
-        "sub_tests_total": 1233,
-        "sub_tests_passed": 1037,
-        "sub_tests_failed": 60,
-        "sub_tests_not_tested": 136
-      },
-      "duration_sec": 5642.771266222
     }
   ]
 }
