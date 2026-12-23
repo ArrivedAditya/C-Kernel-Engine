@@ -510,6 +510,7 @@ SRCS    := src/backend_native.c \
 	           src/kernels/attention_decode_fused.c \
 	           src/kernels/embedding_kernels.c \
 	           src/kernels/embedding_kernels_bf16.c \
+	           src/kernels/embedding_kernels_f16.c \
 	           src/kernels/loss_kernels.c \
 	           src/kernels/loss_kernels_bf16.c \
 	           src/kernels/mlp_kernels.c \

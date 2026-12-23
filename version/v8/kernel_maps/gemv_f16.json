@@ -1,0 +1,141 @@
+{
+  "id": "gemv_f16",
+  "op": "gemv",
+  "operation_interface": "gemv.f16_weight.fp32_input.fp32_output.v1",
+  "variant": "f16_w_fp32_a_fp32_out",
+  "quant": {
+    "weight": "fp16",
+    "activation": "fp32",
+    "output": "fp32"
+  },
+  "inputs": [
+    {
+      "name": "A",
+      "dtype": "fp32",
+      "shape": [
+        "K"
+      ],
+      "layout": "contiguous",
+      "access": "read",
+      "storage_class": "activation",
+      "consumption": "required",
+      "desc": "Input vector [K], used as FP32 with no activation rounding"
+    }
+  ],
+  "weights": [
+    {
+      "name": "W",
+      "dtype": "fp16",
+      "shape": [
+        "M",
+        "K"
+      ],
+      "layout": "row_major_contiguous",
+      "access": "read",
+      "storage_class": "weight",
+      "consumption": "required",
+      "desc": "Row-major F16 weight matrix, widened exactly to FP32 before multiply"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "C",
+      "dtype": "fp32",
+      "shape": [
+        "M"
+      ],
+      "layout": "contiguous",
+      "access": "write",
+      "storage_class": "activation",
+      "consumption": "required",
+      "desc": "FP32 projection values"
+    }
+  ],
+  "scratch": [],
+  "dims": [
+    "M",
+    "K"
+  ],
+  "constraints": {},
+  "impl": {
+    "function": "gemv_f16",
+    "c_declaration": "void gemv_f16(float *y, const uint16_t *W, const float *x, int M, int K);",
+    "sources": [
+      "src/kernels/gemm_kernels_f16.c"
+    ]
+  },
+  "modes": {
+    "inference": true,
+    "training": false,
+    "backward": false
+  },
+  "numerical_capabilities": [
+    {
+      "contract_id": "f16_weight_fp32_input_fp32_dot_fp32_output",
+      "status": "observed",
+      "phases": [
+        "decode"
+      ],
+      "function": "gemv_f16",
+      "explicit_selector": true,
+      "implementation": {
+        "isa_dispatch": "compile_time",
+        "threading": {
+          "runtime": "serial",
+          "work_partition": [
+            "independent_rows"
+          ],
+          "dispatch": [
+            "inline"
+          ],
+          "reduction_order_effect": "none"
+        }
+      },
+      "arithmetic": {
+        "partial_accumulator": "fp32",
+        "merge_order": "pairwise_tree",
+        "deterministic": true,
+        "thread_count_changes_arithmetic_order": false,
+        "split_strategy": "independent_outputs"
+      }
+    }
+  ],
+  "call_abi": {
+    "version": 1,
+    "params": [
+      {
+        "name": "y",
+        "source": "output:C",
+        "cast": "float*",
+        "ports": [
+          "output:C"
+        ]
+      },
+      {
+        "name": "W",
+        "source": "weight:_first_weight",
+        "cast": "const uint16_t*",
+        "ports": [
+          "weight:W"
+        ]
+      },
+      {
+        "name": "x",
+        "source": "activation:A",
+        "cast": "const float*",
+        "ports": [
+          "input:A"
+        ]
+      },
+      {
+        "name": "M",
+        "source": "dim:_output_dim"
+      },
+      {
+        "name": "K",
+        "source": "dim:_input_dim"
+      }
+    ]
+  },
+  "notes": "Native F16 weight decode GEMV. Each stored F16 weight is widened exactly to FP32 before the multiply; the activation stays FP32. This is distinct from gemm_nt_f16, which rounds the activation to F16 for llama.cpp prefill parity."
+}

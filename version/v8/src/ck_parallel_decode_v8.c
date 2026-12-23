@@ -347,13 +347,24 @@ int ck_rwkv7_channelmix_bf16_parallel_binding_ok(
         sizeof(uint16_t));
 }
 
+int ck_rwkv7_channelmix_f16_parallel_binding_ok(
+    const float *x, const float *shift_in, const float *mu,
+    const uint16_t *Wk, const uint16_t *Wv,
+    float *shift_out, float *out,
+    float *scratch, int dim, int hidden_dim)
+{
+    return ck_rwkv7_channelmix_binding_ok_impl(
+        x, shift_in, mu, Wk, Wv, shift_out, out, scratch, dim, hidden_dim,
+        sizeof(uint16_t));
+}
+
 typedef struct {
     const float *xk;
     const void *Wk;
     float *hidden;
     int dim;
     int hidden_dim;
-    int weight_bf16;
+    int weight_kind;
 } ck_rwkv7_channelmix_k_args_t;
 
 static void ck_rwkv7_channelmix_k_rows(int begin, int end, void *opaque)
@@ -362,8 +373,12 @@ static void ck_rwkv7_channelmix_k_rows(int begin, int end, void *opaque)
         (const ck_rwkv7_channelmix_k_args_t *)opaque;
     /* Same primitive the serial provider runs: bitwise-identical by
      * construction, not by convention. */
-    if (a->weight_bf16) {
+    if (a->weight_kind == 1) {
         ck_rwkv7_channelmix_hidden_rows_bf16(
+            a->xk, (const uint16_t *)a->Wk, a->hidden, a->dim, a->hidden_dim,
+            begin, end);
+    } else if (a->weight_kind == 2) {
+        ck_rwkv7_channelmix_hidden_rows_f16(
             a->xk, (const uint16_t *)a->Wk, a->hidden, a->dim, a->hidden_dim,
             begin, end);
     } else {
@@ -379,15 +394,19 @@ typedef struct {
     float *out;
     int dim;
     int hidden_dim;
-    int weight_bf16;
+    int weight_kind;
 } ck_rwkv7_channelmix_v_args_t;
 
 static void ck_rwkv7_channelmix_v_rows(int begin, int end, void *opaque)
 {
     const ck_rwkv7_channelmix_v_args_t *a =
         (const ck_rwkv7_channelmix_v_args_t *)opaque;
-    if (a->weight_bf16) {
+    if (a->weight_kind == 1) {
         ck_rwkv7_channelmix_out_rows_bf16(
+            a->hidden, (const uint16_t *)a->Wv, a->out, a->dim, a->hidden_dim,
+            begin, end);
+    } else if (a->weight_kind == 2) {
+        ck_rwkv7_channelmix_out_rows_f16(
             a->hidden, (const uint16_t *)a->Wv, a->out, a->dim, a->hidden_dim,
             begin, end);
     } else {
@@ -409,12 +428,17 @@ static int ck_rwkv7_channelmix_rows_per_worker(int rows, int active)
  * so the dispatcher preserves the exact error/alias contract. */
 static int ck_rwkv7_channelmix_serial_call(
     const float *x, const float *shift_in, const float *mu,
-    const void *Wk, const void *Wv, int weight_bf16,
+    const void *Wk, const void *Wv, int weight_kind,
     float *shift_out, float *out, int dim, int hidden_dim,
     float *scratch, size_t scratch_elems)
 {
-    if (weight_bf16) {
+    if (weight_kind == 1) {
         return ck_rwkv7_channelmix_decode_bf16(
+            x, shift_in, mu, (const uint16_t *)Wk, (const uint16_t *)Wv,
+            shift_out, out, dim, hidden_dim, scratch, scratch_elems);
+    }
+    if (weight_kind == 2) {
+        return ck_rwkv7_channelmix_decode_f16(
             x, shift_in, mu, (const uint16_t *)Wk, (const uint16_t *)Wv,
             shift_out, out, dim, hidden_dim, scratch, scratch_elems);
     }
@@ -425,7 +449,7 @@ static int ck_rwkv7_channelmix_serial_call(
 
 static int ck_rwkv7_channelmix_decode_parallel_impl(
     const float *x, const float *shift_in, const float *mu,
-    const void *Wk, const void *Wv, int weight_bf16,
+    const void *Wk, const void *Wv, int weight_kind,
     float *shift_out, float *out, int dim, int hidden_dim,
     float *scratch, size_t scratch_elems)
 {
@@ -433,7 +457,7 @@ static int ck_rwkv7_channelmix_decode_parallel_impl(
         dim <= 0 || hidden_dim <= 0 || hidden_dim > 8192 || !scratch ||
         scratch_elems < (size_t)dim + (size_t)hidden_dim) {
         return ck_rwkv7_channelmix_serial_call(
-            x, shift_in, mu, Wk, Wv, weight_bf16, shift_out, out, dim,
+            x, shift_in, mu, Wk, Wv, weight_kind, shift_out, out, dim,
             hidden_dim, scratch, scratch_elems);
     }
 
@@ -443,9 +467,9 @@ static int ck_rwkv7_channelmix_decode_parallel_impl(
     if (!ck_rwkv7_channelmix_binding_ok_impl(
             x, shift_in, mu, Wk, Wv, shift_out, out,
             scratch, dim, hidden_dim,
-            weight_bf16 ? sizeof(uint16_t) : sizeof(float))) {
+            weight_kind ? sizeof(uint16_t) : sizeof(float))) {
         return ck_rwkv7_channelmix_serial_call(
-            x, shift_in, mu, Wk, Wv, weight_bf16, shift_out, out, dim,
+            x, shift_in, mu, Wk, Wv, weight_kind, shift_out, out, dim,
             hidden_dim, scratch, scratch_elems);
     }
 
@@ -455,7 +479,7 @@ static int ck_rwkv7_channelmix_decode_parallel_impl(
     if (!pool || pool_threads <= 1 || ck_threadpool_in_dispatch(pool) || dim < 64 ||
         macs < (size_t)(1u << 20)) {
         return ck_rwkv7_channelmix_serial_call(
-            x, shift_in, mu, Wk, Wv, weight_bf16, shift_out, out, dim,
+            x, shift_in, mu, Wk, Wv, weight_kind, shift_out, out, dim,
             hidden_dim, scratch, scratch_elems);
     }
 
@@ -470,7 +494,7 @@ static int ck_rwkv7_channelmix_decode_parallel_impl(
     if (active > hidden_dim) active = hidden_dim;
     ck_rwkv7_channelmix_k_args_t k_args = {
         .xk = xk, .Wk = Wk, .hidden = hidden,
-        .dim = dim, .hidden_dim = hidden_dim, .weight_bf16 = weight_bf16,
+        .dim = dim, .hidden_dim = hidden_dim, .weight_kind = weight_kind,
     };
     ck_threadpool_parallel_for_n(
         pool, active, 0, hidden_dim,
@@ -481,7 +505,7 @@ static int ck_rwkv7_channelmix_decode_parallel_impl(
     if (active > dim) active = dim;
     ck_rwkv7_channelmix_v_args_t v_args = {
         .hidden = hidden, .Wv = Wv, .out = out,
-        .dim = dim, .hidden_dim = hidden_dim, .weight_bf16 = weight_bf16,
+        .dim = dim, .hidden_dim = hidden_dim, .weight_kind = weight_kind,
     };
     ck_threadpool_parallel_for_n(
         pool, active, 0, dim,
@@ -521,6 +545,23 @@ int ck_rwkv7_channelmix_decode_bf16_parallel(const float *x,
 {
     return ck_rwkv7_channelmix_decode_parallel_impl(
         x, shift_in, mu, Wk, Wv, 1, shift_out, out, dim, hidden_dim,
+        scratch, scratch_elems);
+}
+
+int ck_rwkv7_channelmix_decode_f16_parallel(const float *x,
+                                            const float *shift_in,
+                                            const float *mu,
+                                            const uint16_t *Wk,
+                                            const uint16_t *Wv,
+                                            float *shift_out,
+                                            float *out,
+                                            int dim,
+                                            int hidden_dim,
+                                            float *scratch,
+                                            size_t scratch_elems)
+{
+    return ck_rwkv7_channelmix_decode_parallel_impl(
+        x, shift_in, mu, Wk, Wv, 2, shift_out, out, dim, hidden_dim,
         scratch, scratch_elems);
 }
 

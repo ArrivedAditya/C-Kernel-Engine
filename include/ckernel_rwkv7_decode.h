@@ -363,6 +363,23 @@ int ck_rwkv7_channelmix_decode_bf16(const float *x,
                                     float *scratch,
                                     size_t scratch_elems);
 
+/* F16-weight channelmix decode. Wk/Wv hold F16 bit patterns. Each operand is
+ * widened exactly to FP32 before the multiply, and the reduction order is
+ * identical to ck_rwkv7_channelmix_decode, so the two providers are bitwise
+ * identical whenever the FP32 weights are exact F16 upcasts. Activation,
+ * scratch, output, error, and alias contracts are otherwise unchanged. */
+int ck_rwkv7_channelmix_decode_f16(const float *x,
+                                   const float *shift_in,
+                                   const float *mu,
+                                   const uint16_t *Wk,
+                                   const uint16_t *Wv,
+                                   float *shift_out,
+                                   float *out,
+                                   int dim,
+                                   int hidden_dim,
+                                   float *scratch,
+                                   size_t scratch_elems);
+
 /* Row-range primitives for the two channelmix GEMVs. They are the exact loops
  * the serial provider runs, so any caller that partitions rows (for example a
  * thread-pool dispatcher) produces bitwise-identical output and can be checked
@@ -400,6 +417,22 @@ void ck_rwkv7_channelmix_out_rows_bf16(const float *hidden,
                                        int hidden_dim,
                                        int row_begin,
                                        int row_end);
+
+void ck_rwkv7_channelmix_hidden_rows_f16(const float *xk,
+                                         const uint16_t *Wk,
+                                         float *hidden,
+                                         int dim,
+                                         int hidden_dim,
+                                         int row_begin,
+                                         int row_end);
+
+void ck_rwkv7_channelmix_out_rows_f16(const float *hidden,
+                                      const uint16_t *Wv,
+                                      float *out,
+                                      int dim,
+                                      int hidden_dim,
+                                      int row_begin,
+                                      int row_end);
 
 /* GEMV/LayerNorm callbacks for ck_rwkv7_time_mix_block. GEMV computes
  * y = W x with W [dim,dim] row-major (one row per output channel), matching

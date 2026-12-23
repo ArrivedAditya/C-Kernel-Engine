@@ -3218,6 +3218,1367 @@ def build_qwen4_exp_gguf_plan(
     }
 
 
+
+def _rwkv7_resolve_shape_terms(
+    terms: Sequence[str],
+    values: Mapping[str, int],
+) -> list[int]:
+    out: list[int] = []
+    for term in terms:
+        name = str(term)
+        if name in values:
+            value = int(values[name])
+        else:
+            try:
+                value = int(name)
+            except ValueError:
+                raise GGUFError(f"rwkv7: unknown shape term {name!r}") from None
+        if value <= 0:
+            raise GGUFError(f"rwkv7: shape term {name!r} must be positive, got {value}")
+        out.append(value)
+    return out
+
+
+_RWKV7_CONTEXT_IN_NAME_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9])ctx(\d+)(?=[^A-Za-z0-9]|$)",
+    re.IGNORECASE,
+)
+
+
+def _rwkv7_trained_context_from_name(meta: Mapping[str, object]) -> int:
+    """Resolve the trained context marker from ``general.name`` without guessing."""
+    name = meta.get("general.name")
+    if not isinstance(name, str) or not name.strip():
+        raise GGUFError(
+            "rwkv7: general.name is required to resolve the trained context marker ctx<N>"
+        )
+    matches = [int(value) for value in _RWKV7_CONTEXT_IN_NAME_RE.findall(name)]
+    if not matches:
+        raise GGUFError(
+            f"rwkv7: general.name {name!r} has no trained context marker ctx<N>"
+        )
+    distinct = sorted(set(matches))
+    if len(distinct) != 1:
+        raise GGUFError(
+            f"rwkv7: general.name {name!r} declares conflicting context markers {distinct}"
+        )
+    context = distinct[0]
+    if context <= 0:
+        raise GGUFError(f"rwkv7: trained context marker ctx{context} must be positive")
+    return context
+
+
+def build_rwkv7_gguf_plan(
+    tensors: Dict[str, TensorInfo],
+    meta: Dict[str, object],
+    *,
+    hard_context_limit: Optional[int] = None,
+    context_override: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Build the fail-closed RWKV-7 GGUF-to-CK conversion plan."""
+    arch = "rwkv7"
+    contract = gguf_ck_arch_contract(arch)
+    if str(contract.get("conversion_family") or "") != "rwkv7":
+        raise GGUFError(f"{arch}: missing rwkv7 conversion contract")
+    metadata_map = contract.get("metadata_map") or {}
+    tensor_map = contract.get("tensor_map") or {}
+    fused_splits = contract.get("fused_splits") or {}
+    synthetic_zero = contract.get("synthetic_zero_layer0") or {}
+    synthetic_dup = contract.get("synthetic_duplicate_of") or {}
+    reshape_patterns = contract.get("reshape_patterns") or {}
+    transpose_patterns = contract.get("transpose_patterns") or []
+    linear_patterns = contract.get("linear_weight_patterns") or []
+    channel_bf16_patterns = contract.get("channel_mix_bf16_patterns") or []
+    low_rank_patterns = contract.get("low_rank_patterns") or {}
+    layer0_dup_rank_patterns = contract.get("layer0_duplicate_low_rank_patterns") or {}
+    vector_patterns = contract.get("vector_patterns") or {}
+    if not all(isinstance(value, dict) for value in (
+        metadata_map, tensor_map, fused_splits, synthetic_zero, synthetic_dup,
+        reshape_patterns, low_rank_patterns, layer0_dup_rank_patterns, vector_patterns,
+    )):
+        raise GGUFError(f"{arch}: metadata, tensor, and transform maps must be objects")
+
+    def metadata_key(logical_name: str) -> str:
+        key = str(metadata_map.get(logical_name) or "")
+        if not key:
+            raise GGUFError(f"{arch}: metadata key for {logical_name!r} is undeclared")
+        return key
+
+    def metadata_value(logical_name: str) -> object:
+        key = metadata_key(logical_name)
+        if key not in meta:
+            raise GGUFError(f"{arch}: missing metadata for {logical_name!r} ({key})")
+        return meta[key]
+
+    def positive_int(logical_name: str) -> int:
+        value = metadata_value(logical_name)
+        if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or int(value) <= 0:
+            raise GGUFError(f"{arch}: {logical_name} must be a positive integer, got {value!r}")
+        return int(value)
+
+    def nonnegative_int(logical_name: str) -> int:
+        value = metadata_value(logical_name)
+        if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or int(value) < 0:
+            raise GGUFError(f"{arch}: {logical_name} must be a nonnegative integer, got {value!r}")
+        return int(value)
+
+    num_layers = positive_int("block_count")
+    embed_dim = positive_int("embedding_length")
+    intermediate = positive_int("feed_forward_length")
+    head_size = positive_int("wkv_head_size")
+    if embed_dim % head_size != 0:
+        raise GGUFError(
+            f"{arch}: embedding_length {embed_dim} is not divisible by wkv.head_size {head_size}"
+        )
+    num_heads = embed_dim // head_size
+    declared_heads = nonnegative_int("attention_head_count")
+    if declared_heads not in (0, num_heads):
+        raise GGUFError(
+            f"{arch}: attention.head_count {declared_heads} disagrees with derived {num_heads}"
+        )
+    decay_rank = positive_int("decay_lora_rank")
+    key_rank = positive_int("iclr_lora_rank")
+    value_rank = positive_int("value_residual_mix_lora_rank")
+    gate_rank = positive_int("gate_lora_rank")
+    declared_context_length = positive_int("context_length")
+    trained_context_length = _rwkv7_trained_context_from_name(meta)
+    if trained_context_length > declared_context_length:
+        raise GGUFError(
+            f"{arch}: general.name trained context {trained_context_length} exceeds "
+            f"GGUF context_length {declared_context_length}"
+        )
+    if hard_context_limit is not None:
+        if (
+            isinstance(hard_context_limit, bool)
+            or not isinstance(hard_context_limit, (int, np.integer))
+            or int(hard_context_limit) <= 0
+        ):
+            raise GGUFError(
+                f"{arch}: hard_context_limit must be a positive integer, got "
+                f"{hard_context_limit!r}"
+            )
+        hard_context_limit = int(hard_context_limit)
+        if trained_context_length > hard_context_limit:
+            raise GGUFError(
+                f"{arch}: general.name trained context {trained_context_length} exceeds "
+                f"circuit hard_context_limit {hard_context_limit}"
+            )
+    if context_override is not None:
+        if (
+            isinstance(context_override, bool)
+            or not isinstance(context_override, (int, np.integer))
+            or int(context_override) <= 0
+        ):
+            raise GGUFError(
+                f"{arch}: --context override must be a positive integer, got "
+                f"{context_override!r}"
+            )
+        context_length = int(context_override)
+        if context_length > declared_context_length:
+            raise GGUFError(
+                f"{arch}: --context {context_length} exceeds GGUF context_length "
+                f"{declared_context_length}"
+            )
+        if hard_context_limit is not None and context_length > hard_context_limit:
+            raise GGUFError(
+                f"{arch}: --context {context_length} exceeds circuit "
+                f"hard_context_limit {hard_context_limit}"
+            )
+        context_source = "cli_override:context"
+    else:
+        context_length = trained_context_length
+        context_source = "general.name:ctx"
+    eps_value = metadata_value("attention_layer_norm_epsilon")
+    if isinstance(eps_value, bool) or not isinstance(eps_value, (int, float, np.floating, np.integer)):
+        raise GGUFError(f"{arch}: attention encoder norm epsilon must be numeric")
+    layer_norm_eps = float(eps_value)
+    if not math.isfinite(layer_norm_eps) or layer_norm_eps <= 0:
+        raise GGUFError(f"{arch}: attention encoder norm epsilon must be finite and positive")
+
+    if not 0 < num_layers <= 4096 or max(embed_dim, intermediate, head_size) > 1_000_000:
+        raise GGUFError(f"{arch}: implausible model geometry")
+
+    shape_values = {
+        "embedding_length": embed_dim,
+        "num_heads": num_heads,
+        "wkv_head_size": head_size,
+        "decay_lora_rank": decay_rank,
+        "iclr_lora_rank": key_rank,
+        "value_rank": value_rank,
+        "gate_lora_rank": gate_rank,
+        "intermediate_length": intermediate,
+    }
+
+    required_global = contract.get("required_global_tensors") or []
+    required_common = contract.get("required_common_layer_suffixes") or []
+    if not isinstance(required_global, list) or not isinstance(required_common, list):
+        raise GGUFError(f"{arch}: required tensor lists must be arrays")
+    missing_global = sorted(set(required_global) - set(tensors))
+    if missing_global:
+        raise GGUFError(f"{arch}: missing required global tensors: {missing_global}")
+
+    expected_suffixes = set(str(item) for item in required_common)
+    fused_src_suffix = [name for name in fused_splits if "{L}" not in str(name)]
+    if fused_src_suffix:
+        raise GGUFError(f"{arch}: fused splits must be layer-pattern based")
+
+    # Validate exact per-layer inventory before reading any payload.
+    for layer in range(num_layers):
+        suffixes = _layer_tensor_suffixes(tensors, layer)
+        missing = sorted(expected_suffixes - suffixes)
+        if missing:
+            raise GGUFError(f"{arch}: layer {layer} is missing common tensors: {missing}")
+        extra = sorted(suffixes - expected_suffixes)
+        if extra:
+            raise GGUFError(f"{arch}: layer {layer} has undeclared tensors: {extra}")
+
+    sources = tensors
+    token_emb = sources.get("token_embd.weight")
+    if token_emb is None or len(token_emb.dims) != 2:
+        raise GGUFError(f"{arch}: token_embd.weight must be a 2D tensor")
+    if token_emb.dims != (embed_dim, token_emb.ne1):
+        raise GGUFError(
+            f"{arch}: token_embd.weight has GGUF shape {token_emb.dims}, expected ({embed_dim}, vocab)"
+        )
+    vocab_size = int(token_emb.ne1)
+    if vocab_size <= 0:
+        raise GGUFError(f"{arch}: token embedding vocabulary must be positive")
+    output = sources.get("output.weight")
+    if output is None or output.dims != (embed_dim, vocab_size):
+        got = None if output is None else output.dims
+        raise GGUFError(
+            f"{arch}: output.weight has GGUF shape {got}, expected {(embed_dim, vocab_size)}"
+        )
+
+    for name in ("output_norm.weight", "output_norm.bias", "token_embd_norm.weight", "token_embd_norm.bias"):
+        info = sources.get(name)
+        if info is None or info.dims != (embed_dim,):
+            got = None if info is None else info.dims
+            raise GGUFError(f"{arch}: {name} has GGUF shape {got}, expected {(embed_dim,)}")
+
+    def expand_patterns(patterns: Sequence[object]) -> set[str]:
+        expanded: set[str] = set()
+        for item in patterns:
+            pattern = str(item)
+            if "{L}" in pattern:
+                expanded.update(pattern.replace("{L}", str(layer)) for layer in range(num_layers))
+            else:
+                expanded.add(pattern)
+        return expanded
+
+    def resolve_pattern_map(pattern_map: Mapping[str, Any], src_name: str) -> Any:
+        if src_name in pattern_map:
+            return pattern_map[src_name]
+        match = re.fullmatch(r"blk\.(\d+)\.(.+)", src_name)
+        if match:
+            pattern = f"blk.{{L}}.{match.group(2)}"
+            if pattern in pattern_map:
+                return pattern_map[pattern]
+        return None
+
+    linear_pattern_set = expand_patterns(linear_patterns)
+    channel_bf16_set = expand_patterns(channel_bf16_patterns)
+    transpose_set = expand_patterns(transpose_patterns)
+
+    def expected_layer_dims(suffix: str, layer: int) -> tuple[int, ...]:
+        if suffix in {
+            "attn_norm.weight", "attn_norm.bias", "attn_norm_2.weight", "attn_norm_2.bias",
+            "time_mix_ln.weight", "time_mix_ln.bias",
+            "time_mix_w0.weight", "time_mix_a0.weight", "time_mix_v0.weight",
+            "time_mix_k_k.weight", "time_mix_k_a.weight", "time_mix_r_k.weight",
+            "channel_mix_lerp_k.weight",
+        }:
+            return (embed_dim,)
+        if suffix in {
+            "time_mix_receptance.weight", "time_mix_key.weight",
+            "time_mix_value.weight", "time_mix_output.weight",
+        }:
+            return (embed_dim, embed_dim)
+        if suffix == "time_mix_lerp_fused.weight":
+            return (embed_dim, 1, 1, 6)
+        if suffix == "channel_mix_key.weight":
+            return (embed_dim, intermediate)
+        if suffix == "channel_mix_value.weight":
+            return (intermediate, embed_dim)
+        pattern = f"blk.{{L}}.{suffix}"
+        layer0_pattern = f"blk.0.{suffix}"
+        if layer == 0 and layer0_pattern in layer0_dup_rank_patterns:
+            return tuple(_rwkv7_resolve_shape_terms(layer0_dup_rank_patterns[layer0_pattern], shape_values))
+        if pattern in low_rank_patterns:
+            return tuple(_rwkv7_resolve_shape_terms(low_rank_patterns[pattern], shape_values))
+        raise GGUFError(f"{arch}: no shape contract for {suffix!r}")
+
+    for layer in range(num_layers):
+        for suffix in sorted(expected_suffixes):
+            src_name = f"blk.{layer}.{suffix}"
+            info = sources.get(src_name)
+            if info is None:
+                raise GGUFError(f"{arch}: missing layer {layer} tensor {suffix!r}")
+            expected_dims = expected_layer_dims(suffix, layer)
+            if info.dims != expected_dims:
+                raise GGUFError(
+                    f"{arch}: {src_name} has GGUF shape {info.dims}, expected {expected_dims}"
+                )
+    # Layer-0 duplicate v tensors must match their a siblings exactly.
+    for dup_name, original_name in synthetic_dup.items():
+        dup = sources.get(str(dup_name))
+        original = sources.get(str(original_name))
+        if dup is None or original is None:
+            raise GGUFError(f"{arch}: missing layer-0 synthetic duplicate pair {dup_name}/{original_name}")
+        if dup.dims != original.dims:
+            raise GGUFError(
+                f"{arch}: {dup_name} shape {dup.dims} does not duplicate {original_name} {original.dims}"
+            )
+
+    plan: list[Dict[str, Any]] = []
+    consumed: set[str] = set()
+
+    def source_contract(src_name: str, target_name: str) -> tuple[int, str, Dict[str, Any]]:
+        """Return (CK dtype id, dtype name, base transform spec) for a source tensor."""
+        info = sources[src_name]
+        is_linear = src_name in linear_pattern_set
+        is_channel_native = src_name in channel_bf16_set
+        if is_linear or is_channel_native:
+            # Native low-precision weight slots preserve the source dtype bit
+            # for bit. BF16 and F16 are both explicit storage contracts; a
+            # source in the other dtype is never silently recast.
+            src_type = info.ggml_type
+            if src_type == GGML_TYPE_BF16:
+                return CK_DT_BF16, "bf16", {"op": "copy"}
+            if src_type == GGML_TYPE_F16:
+                return CK_DT_FP16, "fp16", {"op": "copy"}
+            raise GGUFError(
+                f"{arch}: {src_name} has unsupported dtype {ggml_type_name(src_type)} for "
+                f"the native weight slot {target_name}; expected BF16 or F16. Quantized "
+                "and other source dtypes fail closed on this phase."
+            )
+        if info.ggml_type == GGML_TYPE_F32:
+            return CK_DT_FP32, "fp32", {"op": "copy"}
+        if info.ggml_type == GGML_TYPE_F16:
+            return CK_DT_FP32, "fp32", {"op": "cast_f16_to_fp32"}
+        if info.ggml_type == GGML_TYPE_BF16:
+            return CK_DT_FP32, "fp32", {"op": "cast_bf16_to_fp32"}
+        raise GGUFError(
+            f"{arch}: {src_name} has unsupported dtype {ggml_type_name(info.ggml_type)}; "
+            "expected F32/F16/BF16 for the FP32 weight contract"
+        )
+
+    def add_entry(
+        entry_name: str,
+        info: Optional[TensorInfo],
+        source_name: str,
+        output_shape: list[int],
+        *,
+        source_dtype: str,
+        dtype_id: int,
+        transform: Optional[Dict[str, Any]],
+        size: int,
+        payload: Optional[bytes] = None,
+        extra: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        entry: Dict[str, Any] = {
+            "name": entry_name,
+            "dtype": ck_dtype_name(dtype_id).lower(),
+            "shape": [int(value) for value in output_shape],
+            "source_dtype": source_dtype,
+            "source_name": source_name,
+            "_info": info,
+            "_dtype_id": dtype_id,
+            "_size": int(size),
+        }
+        if transform:
+            entry["_transform"] = transform
+        if payload is not None:
+            entry["_payload"] = payload
+        if extra:
+            entry.update(extra)
+        plan.append(entry)
+
+    def emit_source(src_name: str, dst_name: str) -> None:
+        info = sources.get(src_name)
+        if info is None:
+            raise GGUFError(f"{arch}: conversion map references missing tensor {src_name!r}")
+        dtype_id, dtype_name, transform = source_contract(src_name, dst_name)
+        is_channel_native = src_name in channel_bf16_set
+        is_linear = src_name in linear_pattern_set
+        transpose = src_name in transpose_set
+        numel = math.prod(int(value) for value in info.dims)
+
+        reshape_terms = resolve_pattern_map(reshape_patterns, src_name)
+        if reshape_terms is not None:
+            output_shape = _rwkv7_resolve_shape_terms(reshape_terms, shape_values)
+            if math.prod(output_shape) != numel:
+                raise GGUFError(
+                    f"{arch}: reshape {src_name} {output_shape} does not preserve extent {numel}"
+                )
+        elif transpose:
+            # GGUF rows are (ne1, ne0); CK low-rank tensors are [dim, rank]/[rank, dim].
+            output_shape = [int(info.dims[0]), int(info.dims[1])]
+            if len(info.dims) != 2 or output_shape[0] * output_shape[1] != numel:
+                raise GGUFError(f"{arch}: transpose requires a 2D tensor for {src_name}")
+        elif len(info.dims) > 1:
+            output_shape = [int(value) for value in reversed(info.dims)]
+        else:
+            output_shape = [int(info.ne0)]
+
+        if transpose:
+            if info.ggml_type not in (GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16):
+                raise GGUFError(f"{arch}: quantized transpose is unsupported for {src_name}")
+            transform = {"op": "transpose_2d", "source_dtype": ggml_type_name(info.ggml_type)}
+            if src_name in channel_bf16_set or is_linear:
+                raise GGUFError(f"{arch}: conflicting dtype/transpose policy for {src_name}")
+        if dtype_id == CK_DT_FP32:
+            size = numel * 4
+        elif dtype_id in (CK_DT_BF16, CK_DT_FP16):
+            size = numel * 2
+        else:
+            size = ggml_tensor_bytes(info)
+
+        extra: Dict[str, Any] = {}
+        if len(output_shape) > 1:
+            extra["gguf_dims"] = [int(value) for value in info.dims]
+        add_entry(
+            dst_name, info, src_name, output_shape,
+            source_dtype=ggml_type_name(info.ggml_type),
+            dtype_id=dtype_id, transform=transform, size=size,
+            extra=extra,
+        )
+        consumed.add(src_name)
+
+    def emit_fused_split(layer: int, src_pattern: str, dst_name_hint: str = "") -> None:
+        src_name = src_pattern.replace("{L}", str(layer))
+        if src_name not in sources:
+            raise GGUFError(f"{arch}: missing required fused tensor {src_name!r}")
+        spec = fused_splits[src_pattern]
+        if not isinstance(spec, dict):
+            raise GGUFError(f"{arch}: invalid fused split declaration for {src_name}")
+        info = sources[src_name]
+        if info.ggml_type not in (GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16):
+            raise GGUFError(
+                f"{arch}: {src_name} must be F32/F16/BF16 for the fused lerp split, got "
+                f"{ggml_type_name(info.ggml_type)}"
+            )
+        order = spec.get("order") or []
+        destinations = spec.get("destinations") or {}
+        if not isinstance(order, list) or not isinstance(destinations, dict) or len(order) != 6:
+            raise GGUFError(f"{arch}: invalid fused split declaration for {src_name}")
+        part_elems = math.prod(int(value) for value in info.dims[:-1])
+        if part_elems != embed_dim:
+            raise GGUFError(
+                f"{arch}: {src_name} fused split has {part_elems} elements per part; expected {embed_dim}"
+            )
+        for part_index, part_name in enumerate(order):
+            key = str(part_name)
+            dst_pattern_part = str(destinations.get(key) or "")
+            if not dst_pattern_part:
+                raise GGUFError(f"{arch}: fused split {src_name} part {key!r} has no destination")
+            target = dst_pattern_part.replace("{L}", str(layer))
+            add_entry(
+                target, info, src_name, [1, 1, embed_dim],
+                source_dtype=ggml_type_name(info.ggml_type),
+                dtype_id=CK_DT_FP32,
+                transform={
+                    "op": "fused_split",
+                    "part": part_index,
+                    "part_elems": part_elems,
+                    "part_dtype": ggml_type_name(info.ggml_type).lower(),
+                },
+                size=part_elems * 4,
+                extra={
+                    "source_tensors": [src_name],
+                    "gguf_dims": [int(value) for value in info.dims],
+                },
+            )
+        consumed.add(src_name)
+
+    # Global tensors.
+    for src_pattern, dst_pattern in tensor_map.items():
+        src_pattern = str(src_pattern)
+        dst_pattern = str(dst_pattern)
+        if "{L}" in src_pattern:
+            continue
+        emit_source(src_pattern, dst_pattern)
+
+    # Per-layer tensors.
+    for layer in range(num_layers):
+        for src_pattern, dst_pattern in tensor_map.items():
+            src_pattern = str(src_pattern)
+            if "{L}" not in src_pattern:
+                continue
+            src_name = src_pattern.replace("{L}", str(layer))
+            if src_name not in sources:
+                raise GGUFError(f"{arch}: missing required tensor {src_name!r}")
+            dst_name = str(dst_pattern).replace("{L}", str(layer))
+
+            if src_name in synthetic_zero:
+                spec = synthetic_zero[src_name]
+                if not isinstance(spec, dict):
+                    raise GGUFError(f"{arch}: invalid synthetic zero spec for {src_name}")
+                shape = _rwkv7_resolve_shape_terms(spec.get("shape") or [], shape_values)
+                target = str(spec.get("target") or dst_name)
+                if math.prod(shape) <= 0:
+                    raise GGUFError(f"{arch}: invalid synthetic zero shape for {src_name}")
+                info = sources[src_name]
+                payload = np.zeros((math.prod(shape),), dtype="<f4").tobytes()
+                add_entry(
+                    target, None, src_name, shape,
+                    source_dtype=ggml_type_name(info.ggml_type),
+                    dtype_id=CK_DT_FP32,
+                    transform=None,
+                    size=len(payload),
+                    payload=payload,
+                    extra={
+                        "source_tensors": [src_name],
+                        "duplicate_of": str(synthetic_dup.get(src_name) or ""),
+                        "synthetic_zero": True,
+                        "gguf_dims": [int(value) for value in info.dims],
+                    },
+                )
+                consumed.add(src_name)
+                continue
+
+            emit_source(src_name, dst_name)
+            if dst_name.endswith(".att.ln_x.bias"):
+                for fused_pattern in fused_splits:
+                    fused_pattern_str = str(fused_pattern)
+                    if "{L}" not in fused_pattern_str:
+                        raise GGUFError(f"{arch}: fused splits must be layer-pattern based")
+                    emit_fused_split(layer, fused_pattern_str, dst_name)
+
+    for fused_pattern in fused_splits:
+        fused_pattern_str = str(fused_pattern)
+        for layer in range(num_layers):
+            src_name = fused_pattern_str.replace("{L}", str(layer))
+            if src_name not in consumed:
+                raise GGUFError(f"{arch}: fused split source {src_name!r} was not emitted")
+
+    unconsumed = sorted(set(sources) - consumed)
+    if unconsumed:
+        raise GGUFError(
+            f"{arch}: conversion plan left {len(unconsumed)} source tensors unconsumed: "
+            f"{unconsumed[:16]}"
+        )
+
+    expected_entries = len(required_global) + num_layers * (
+        len(expected_suffixes) - 1 + len(fused_splits["blk.{L}.time_mix_lerp_fused.weight"]["order"])
+    )
+    if len(plan) != expected_entries:
+        # Keep the invariant fail-closed while reporting the full inventory.
+        raise GGUFError(
+            f"{arch}: plan produced {len(plan)} entries; expected {expected_entries} from contract"
+        )
+    return {
+        "plan": plan,
+        "layer_kinds": ["layer_0"] + ["layer_gt0"] * max(0, num_layers - 1),
+        "coverage": {
+            "arch": arch,
+            "total_source_tensors": len(sources),
+            "consumed_source_tensors": len(consumed),
+            "unconsumed_source_tensors": unconsumed,
+            "pass": not unconsumed,
+            "map_path": str(GGUF_CK_MAP_PATH),
+        },
+        "geometry": {
+            "num_layers": num_layers,
+            "embed_dim": embed_dim,
+            "num_heads": num_heads,
+            "head_size": head_size,
+            "intermediate_size": intermediate,
+            "vocab_size": vocab_size,
+            "context_length": context_length,
+            "context_source": context_source,
+            "declared_context_length": declared_context_length,
+            "trained_context_length": trained_context_length,
+            "layer_norm_eps": layer_norm_eps,
+            "decay_rank": decay_rank,
+            "key_rank": key_rank,
+            "value_rank": value_rank,
+            "gate_rank": gate_rank,
+        },
+    }
+
+_RWKV7_WORLD_EOS = "<|endoftext|>"
+
+
+def _rwkv7_bytelevel_encoder() -> dict[int, int]:
+    """Raw byte -> GPT-2 ByteLevel codepoint."""
+    values = (
+        list(range(ord("!"), ord("~") + 1))
+        + list(range(ord("¡"), ord("¬") + 1))
+        + list(range(ord("®"), ord("ÿ") + 1))
+    )
+    characters = list(values)
+    extra = 0
+    for byte in range(256):
+        if byte not in values:
+            values.append(byte)
+            characters.append(256 + extra)
+            extra += 1
+    return dict(zip(values, characters))
+
+
+def _rwkv7_unescape_token_bytes(token: str) -> bytes:
+    """Decode GGUF C-escaped token text into its raw byte sequence."""
+    if not isinstance(token, str):
+        raise GGUFError(f"rwkv7: tokenizer entry must be a string, got {type(token).__name__}")
+    out = bytearray()
+    i = 0
+    escapes = {
+        "n": b"\n",
+        "r": b"\r",
+        "t": b"\t",
+        "\\": b"\\",
+        "'": b"'",
+        '"': b'"',
+        "b": b"\b",
+        "f": b"\f",
+        "v": b"\v",
+        "a": b"\a",
+        "?": b"?",
+    }
+    while i < len(token):
+        ch = token[i]
+        if ch != "\\":
+            out.extend(ch.encode("utf-8"))
+            i += 1
+            continue
+        if i + 1 >= len(token):
+            raise GGUFError(f"rwkv7: truncated escape in tokenizer token {token!r}")
+        nxt = token[i + 1]
+        if nxt == "x":
+            if i + 3 >= len(token):
+                raise GGUFError(f"rwkv7: truncated hex escape in tokenizer token {token!r}")
+            hx = token[i + 2 : i + 4]
+            if not re.fullmatch(r"[0-9A-Fa-f]{2}", hx):
+                raise GGUFError(f"rwkv7: invalid hex escape in tokenizer token {token!r}")
+            out.append(int(hx, 16))
+            i += 4
+            continue
+        if nxt in escapes:
+            out.extend(escapes[nxt])
+            i += 2
+            continue
+        raise GGUFError(f"rwkv7: unsupported escape in tokenizer token {token!r}")
+    return bytes(out)
+
+
+def _rwkv7_build_tokenizer_payloads(
+    meta: Mapping[str, object],
+    vocab_size: int,
+) -> tuple[list[tuple[str, str, bytes, list[int], str]], dict[str, Any], dict[str, Any]]:
+    """Convert RWKV GGUF tokenizer metadata into the native trie payload."""
+    tokens = meta.get("tokenizer.ggml.tokens")
+    types = meta.get("tokenizer.ggml.token_type")
+    if not isinstance(tokens, (list, tuple)) or len(tokens) != vocab_size:
+        raise GGUFError(
+            "rwkv7: tokenizer.ggml.tokens must contain exactly "
+            f"{vocab_size} entries"
+        )
+    if not isinstance(types, (list, tuple)) or len(types) != vocab_size:
+        raise GGUFError(
+            "rwkv7: tokenizer.ggml.token_type must contain exactly "
+            f"{vocab_size} entries"
+        )
+    tok_model = str(meta.get("tokenizer.ggml.model") or "").strip().lower()
+    if tok_model != "rwkv":
+        raise GGUFError(
+            f"rwkv7: tokenizer.ggml.model must be 'rwkv', got {meta.get('tokenizer.ggml.model')!r}"
+        )
+    encoder = _rwkv7_bytelevel_encoder()
+    encoded_by_id: list[Optional[str]] = [None] * vocab_size
+    reverse: dict[bytes, int] = {}
+    for index, (token, token_type) in enumerate(zip(tokens, types)):
+        if isinstance(token, bytes):
+            try:
+                token = token.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise GGUFError(f"rwkv7: tokenizer token {index} is not UTF-8: {exc}") from None
+        if not isinstance(token, str):
+            raise GGUFError(f"rwkv7: tokenizer token {index} must be text")
+        if isinstance(token_type, bool) or not isinstance(token_type, (int, np.integer)):
+            raise GGUFError(f"rwkv7: tokenizer token_type {index} must be an integer")
+        kind = int(token_type)
+        if index == 0:
+            if kind != 3 or token not in {"<s>", "[s]"}:
+                raise GGUFError(
+                    "rwkv7: tokenizer id 0 must be the control token '<s>' "
+                    f"(got token={token!r}, type={kind})"
+                )
+            encoded_by_id[0] = _RWKV7_WORLD_EOS
+            continue
+        if kind == 5:
+            if not re.fullmatch(r"\[PAD\d+\]", token):
+                raise GGUFError(f"rwkv7: unexpected UNUSED token at id {index}: {token!r}")
+            encoded_by_id[index] = f"\ue000{index}\ue001"
+            continue
+        if kind != 1:
+            raise GGUFError(
+                f"rwkv7: unsupported tokenizer token_type {kind} at id {index}"
+            )
+        raw = _rwkv7_unescape_token_bytes(token)
+        if not raw:
+            raise GGUFError(f"rwkv7: empty tokenizer token at id {index}")
+        if raw in reverse:
+            raise GGUFError(
+                f"rwkv7: duplicate tokenizer token bytes {raw!r} at ids {reverse[raw]} and {index}"
+            )
+        reverse[raw] = index
+        encoded_by_id[index] = "".join(chr(encoder[b]) for b in raw)
+
+    if vocab_size >= 256:
+        missing = [b for b in range(256) if bytes([b]) not in reverse]
+        if missing:
+            raise GGUFError(
+                "rwkv7: tokenizer vocabulary is missing singleton bytes: "
+                + ", ".join(f"0x{b:02X}" for b in missing[:8])
+            )
+    for raw, index in reverse.items():
+        for endpoint in range(1, len(raw)):
+            prefix = reverse.get(raw[:endpoint])
+            if prefix is not None and prefix > index:
+                raise GGUFError(
+                    "rwkv7: tokenizer token ranks do not support longest-match encoding: "
+                    f"{raw[:endpoint]!r} (id {prefix}) is a prefix of {raw!r} (id {index})"
+                )
+
+    offsets: list[int] = []
+    strings_blob = bytearray()
+    for index, text in enumerate(encoded_by_id):
+        if text is None:
+            raise GGUFError(f"rwkv7: tokenizer id {index} was not resolved")
+        offsets.append(len(strings_blob))
+        strings_blob.extend(text.encode("utf-8"))
+        strings_blob.append(0)
+
+    payloads = [
+        ("vocab_offsets", "i32", struct.pack(f"<{len(offsets)}i", *offsets), [len(offsets)], "gguf_tokenizer_metadata"),
+        ("vocab_strings", "u8", bytes(strings_blob), [len(strings_blob)], "gguf_tokenizer_metadata"),
+        ("vocab_merges", "i32", b"", [0], "gguf_tokenizer_metadata"),
+    ]
+    tokenizer_contract = {
+        "tokenizer_type": "rwkv_world_trie",
+        "backend": "rwkv_world_trie",
+        "vocab_source_type": "wordpiece",
+        "source": "gguf_metadata",
+    }
+    for key in (
+        "tokenizer.ggml.bos_token_id",
+        "tokenizer.ggml.eos_token_id",
+        "tokenizer.ggml.unknown_token_id",
+        "tokenizer.ggml.padding_token_id",
+    ):
+        value = meta.get(key)
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, (int, np.integer)) or int(value) != 0
+        ):
+            raise GGUFError(f"rwkv7: {key} must be 0, got {value!r}")
+    special_tokens = {
+        "tokenizer_model": "rwkv_world_trie",
+        "eos_token": _RWKV7_WORLD_EOS,
+        "eos_token_id": 0,
+        "bos_token_id": 0,
+        "unk_token": _RWKV7_WORLD_EOS,
+        "unk_token_id": 0,
+        "pad_token": _RWKV7_WORLD_EOS,
+        "pad_token_id": 0,
+        "stop_token_ids": [0],
+    }
+    for key, out_key in (
+        ("tokenizer.ggml.add_bos_token", "add_bos_token"),
+        ("tokenizer.ggml.add_eos_token", "add_eos_token"),
+        ("tokenizer.ggml.add_space_prefix", "add_space_prefix"),
+    ):
+        if key in meta:
+            special_tokens[out_key] = bool(meta[key])
+    return payloads, tokenizer_contract, special_tokens
+
+
+def _rwkv7_cast_chunk(raw: bytes, op: str) -> bytes:
+    if op == "cast_f16_to_fp32":
+        return np.frombuffer(raw, dtype="<f2").astype("<f4").tobytes()
+    if op == "cast_bf16_to_fp32":
+        u = np.frombuffer(raw, dtype="<u2").astype(np.uint32) << np.uint32(16)
+        return u.view(np.float32).astype("<f4").tobytes()
+    raise GGUFError(f"rwkv7: unknown cast op {op!r}")
+
+
+def _rwkv7_write_stream_bytes(
+    f: BinaryIO,
+    w: HashingWriter,
+    src_pos: int,
+    nbytes: int,
+    chunk_size: int = 4 << 20,
+) -> None:
+    f.seek(src_pos, os.SEEK_SET)
+    remaining = int(nbytes)
+    while remaining > 0:
+        data = f.read(min(remaining, chunk_size))
+        if not data:
+            raise GGUFError("rwkv7: unexpected EOF while reading GGUF payload")
+        w.write(data)
+        remaining -= len(data)
+
+
+def _rwkv7_materialize_entry(
+    f: BinaryIO,
+    w: HashingWriter,
+    entry: Mapping[str, Any],
+    data_start: int,
+) -> int:
+    """Write one planned tensor payload into the bump stream."""
+    if "_payload" in entry:
+        payload = bytes(entry["_payload"])
+        w.write(payload)
+        return len(payload)
+    info: Optional[TensorInfo] = entry.get("_info")
+    if info is None:
+        raise GGUFError(f"rwkv7 entry {entry['name']} has no source payload")
+    src_base = data_start + int(info.offset)
+    transform = entry.get("_transform") or {"op": "copy"}
+    op = str(transform.get("op") or "copy")
+    dst_bytes = int(entry["_size"])
+    before = w.bytes_written
+
+    if op == "copy":
+        _rwkv7_write_stream_bytes(f, w, src_base, dst_bytes)
+    elif op == "fused_split":
+        part = int(transform["part"])
+        part_elems = int(transform["part_elems"])
+        if dst_bytes != part_elems * 4:
+            raise GGUFError(
+                f"rwkv7: {entry['name']} fused split size {dst_bytes} disagrees with "
+                f"part extent {part_elems}"
+            )
+        source_dtype = str(transform.get("part_dtype") or "f32").lower()
+        if source_dtype == "f32":
+            source_itemsize = 4
+            source_op = ""
+        elif source_dtype == "f16":
+            source_itemsize = 2
+            source_op = "cast_f16_to_fp32"
+        elif source_dtype == "bf16":
+            source_itemsize = 2
+            source_op = "cast_bf16_to_fp32"
+        else:
+            raise GGUFError(
+                f"rwkv7: unsupported fused split source dtype {source_dtype!r} for "
+                f"{entry['name']}"
+            )
+        source_offset = src_base + part * part_elems * source_itemsize
+        source_bytes = part_elems * source_itemsize
+        f.seek(source_offset, os.SEEK_SET)
+        raw = f.read(source_bytes)
+        if len(raw) != source_bytes:
+            raise GGUFError(f"rwkv7: unexpected EOF splitting {entry['name']}")
+        if source_op:
+            w.write(_rwkv7_cast_chunk(raw, source_op))
+        else:
+            w.write(raw)
+    elif op in {"cast_f16_to_fp32", "cast_bf16_to_fp32"}:
+        if entry.get("dtype") != "fp32":
+            raise GGUFError(
+                f"rwkv7: {entry['name']} cast destination must be fp32, got "
+                f"{entry.get('dtype')!r}"
+            )
+        dst_itemsize = 4
+        if dst_bytes % dst_itemsize:
+            raise GGUFError(f"rwkv7: {entry['name']} size {dst_bytes} is not element-aligned")
+        total_elems = dst_bytes // dst_itemsize
+        src_itemsize = 2
+        expected_src = total_elems * src_itemsize
+        if ggml_tensor_bytes(info) != expected_src:
+            raise GGUFError(
+                f"rwkv7: {entry['name']} source extent {ggml_tensor_bytes(info)} "
+                f"disagrees with expected {expected_src}"
+            )
+        chunk_elems = (4 << 20) // src_itemsize
+        f.seek(src_base, os.SEEK_SET)
+        remaining = total_elems
+        while remaining > 0:
+            take = min(remaining, chunk_elems)
+            raw = f.read(take * src_itemsize)
+            if len(raw) != take * src_itemsize:
+                raise GGUFError(f"rwkv7: unexpected EOF converting {entry['name']}")
+            w.write(_rwkv7_cast_chunk(raw, op))
+            remaining -= take
+    elif op == "transpose_2d":
+        if len(info.dims) != 2:
+            raise GGUFError(f"rwkv7: transpose requires a 2D source for {entry['name']}")
+        ne0, ne1 = int(info.dims[0]), int(info.dims[1])
+        numel = ne0 * ne1
+        source_dtype = str(transform.get("source_dtype") or "").lower()
+        if source_dtype == "f32":
+            itemsize, dtype = 4, "<f4"
+        elif source_dtype in {"f16", "bf16"}:
+            itemsize, dtype = 2, "<f2" if source_dtype == "f16" else "<u2"
+        else:
+            raise GGUFError(f"rwkv7: unsupported transpose source dtype {source_dtype!r}")
+        f.seek(src_base, os.SEEK_SET)
+        raw = f.read(numel * itemsize)
+        if len(raw) != numel * itemsize:
+            raise GGUFError(f"rwkv7: unexpected EOF transposing {entry['name']}")
+        if source_dtype == "f32":
+            matrix = np.frombuffer(raw, dtype=dtype).reshape(ne1, ne0)
+        elif source_dtype == "f16":
+            matrix = np.frombuffer(raw, dtype=dtype).astype(np.float32).reshape(ne1, ne0)
+        else:
+            u = np.frombuffer(raw, dtype=dtype).astype(np.uint32) << np.uint32(16)
+            matrix = u.view(np.float32).reshape(ne1, ne0)
+        transposed = np.ascontiguousarray(matrix.T)
+        if entry.get("dtype") != "fp32":
+            raise GGUFError(
+                f"rwkv7: unsupported transpose destination dtype {entry.get('dtype')!r}"
+            )
+        w.write(transposed.astype("<f4").tobytes())
+    else:
+        raise GGUFError(f"rwkv7: unsupported plan transform {op!r} for {entry['name']}")
+
+    written = w.bytes_written - before
+    if written != dst_bytes:
+        raise GGUFError(
+            f"rwkv7: {entry['name']} materialized {written} bytes; plan declared {dst_bytes}"
+        )
+    return written
+
+
+
+def _rwkv7_public_entry(entry: Mapping[str, Any], file_offset: int, size: int) -> Dict[str, Any]:
+    """Strip private plan fields and expose the stable manifest entry schema."""
+    public: Dict[str, Any] = {
+        "name": str(entry["name"]),
+        "dtype": str(entry["dtype"]),
+        "file_offset": int(file_offset),
+        "size": int(size),
+        "source_name": str(entry["source_name"]),
+        "shape": [int(value) for value in entry["shape"]],
+    }
+    name = public["name"]
+    if name == "lm_head" or (
+        name.startswith("rwkv7.blocks.")
+        and name.endswith((
+            ".att.receptance.weight",
+            ".att.key.weight",
+            ".att.value.weight",
+            ".att.output.weight",
+        ))
+    ):
+        public["role"] = "linear_weight"
+    transform = entry.get("_transform")
+    if isinstance(transform, Mapping):
+        op = str(transform.get("op") or "copy")
+        if op != "copy":
+            public["transform"] = op
+    return public
+
+
+def _rwkv7_source_audit(
+    plan: Sequence[Mapping[str, Any]],
+    tensors: Mapping[str, Any],
+) -> Dict[str, Any]:
+    consumed_targets: Dict[str, set[str]] = {}
+    synthetic_entries: list[str] = []
+    transforms: list[dict[str, str]] = []
+    ignored_duplicates: list[dict[str, str]] = []
+    seen_ignored: set[str] = set()
+    for entry in plan:
+        source_name = str(entry.get("source_name") or "")
+        target_name = str(entry.get("name") or "")
+        if source_name:
+            consumed_targets.setdefault(source_name, set()).add(target_name)
+        if entry.get("synthetic_zero"):
+            synthetic_entries.append(target_name)
+            reason = "layer0_v_gate_weight_unused_synthetic_zero"
+            if source_name and source_name not in seen_ignored:
+                seen_ignored.add(source_name)
+                ignored_duplicates.append({"source": source_name, "reason": reason})
+            transforms.append({
+                "source": source_name,
+                "target": target_name,
+                "transform": "synthetic_zero",
+            })
+            continue
+        transform = entry.get("_transform")
+        if isinstance(transform, Mapping):
+            op = str(transform.get("op") or "copy")
+            if op != "copy":
+                transforms.append({
+                    "source": source_name,
+                    "target": target_name,
+                    "transform": op,
+                })
+    consumed = sorted(consumed_targets)
+    unmapped = sorted(set(str(name) for name in tensors) - set(consumed))
+    return {
+        "arch": "rwkv7",
+        "source_tensor_count": len(tensors),
+        "consumed_source_count": len(consumed),
+        "consumed_source_tensors": consumed,
+        "source_to_targets": {
+            name: sorted(consumed_targets[name]) for name in consumed
+        },
+        "entry_count": len(plan),
+        "synthetic_entries": synthetic_entries,
+        "ignored_source_tensors": ignored_duplicates,
+        "unmapped_source_tensors": unmapped,
+        "transforms": transforms,
+        "verdict": "fail" if unmapped else "pass",
+    }
+
+
+def _convert_rwkv7_gguf_to_bump(
+    args: Any,
+    f: BinaryIO,
+    tensors: Dict[str, TensorInfo],
+    meta: Dict[str, object],
+    data_start: int,
+    template_data: Optional[dict],
+    artifact_contract: Mapping[str, Any],
+) -> None:
+    """Fail-closed GGUF -> BUMP conversion for RWKV-7 G1 checkpoints."""
+    if template_data is None:
+        template_data = load_template_for_arch("rwkv7")
+    runtime_defaults = apply_circuit_runtime_defaults({}, template_data)
+    hard_context_limit = runtime_defaults.get("hard_context_limit")
+    rwkv7_plan = build_rwkv7_gguf_plan(
+        tensors,
+        meta,
+        hard_context_limit=hard_context_limit,
+        context_override=args.context,
+    )
+    geometry = rwkv7_plan["geometry"]
+    num_layers = int(geometry["num_layers"])
+    embed_dim = int(geometry["embed_dim"])
+    intermediate_size = int(geometry["intermediate_size"])
+    vocab_size = int(geometry["vocab_size"])
+    num_heads = int(geometry["num_heads"])
+    head_dim = int(geometry["head_size"])
+    decay_rank = int(geometry["decay_rank"])
+    key_rank = int(geometry["key_rank"])
+    value_rank = int(geometry["value_rank"])
+    gate_rank = int(geometry["gate_rank"])
+    layer_norm_eps = float(geometry["layer_norm_eps"])
+    context_length = int(geometry["context_length"])
+    raw_context_source = str(geometry["context_source"])
+    context_source = (
+        raw_context_source
+        if raw_context_source.startswith("cli_override:")
+        else f"gguf_metadata:{raw_context_source}"
+    )
+    layer_kinds = list(rwkv7_plan["layer_kinds"])
+
+    tokenizer_payloads, tokenizer_contract, special_tokens = (
+        _rwkv7_build_tokenizer_payloads(meta, vocab_size)
+    )
+
+    if args.plan_only:
+        dtype_counts: Dict[str, int] = {}
+        for entry in rwkv7_plan["plan"]:
+            dtype = str(entry["dtype"])
+            dtype_counts[dtype] = dtype_counts.get(dtype, 0) + 1
+        coverage = rwkv7_plan["coverage"]
+        print(
+            "[rwkv7-plan] "
+            f"source={coverage['consumed_source_tensors']}/{coverage['total_source_tensors']} "
+            f"entries={len(rwkv7_plan['plan'])} "
+            f"tokenizer_entries={len(tokenizer_payloads)} "
+            f"layers={num_layers} hidden={embed_dim} heads={num_heads} "
+            f"head_dim={head_dim} intermediate={intermediate_size} "
+            f"vocab={vocab_size} ctx={context_length} "
+            f"ctx_source={context_source} "
+            f"dtypes={dict(sorted(dtype_counts.items()))}"
+        )
+        return
+
+    chat_template = _normalize_gguf_chat_template(meta.get("tokenizer.chat_template"))
+    rwkv7_config: Dict[str, Any] = {
+        "model": "rwkv7",
+        "arch": "rwkv7",
+        "model_type": "rwkv7",
+        "source_format": "gguf",
+        "source_arch": str(meta.get("general.architecture") or "rwkv7"),
+        "activation": "squared_relu",
+        "attention_hidden_size": embed_dim,
+        "bos_token_id": 0,
+        "context_length": context_length,
+        "context_length_source": context_source,
+        "decay_rank": decay_rank,
+        "decode_kv_cache_dtype": "fp32",
+        "embed_dim": embed_dim,
+        "eos_token_id": 0,
+        "gate_rank": gate_rank,
+        "has_attention_biases": False,
+        "has_qk_norm": False,
+        "head_dim": head_dim,
+        "hidden_ratio": float(intermediate_size) / float(embed_dim),
+        "hidden_size": embed_dim,
+        "hybrid_block_pattern": layer_kinds[:],
+        "intermediate_dim": intermediate_size,
+        "intermediate_size": intermediate_size,
+        "key_rank": key_rank,
+        "layer_kinds": layer_kinds,
+        "layer_norm_eps": layer_norm_eps,
+        "layer_types": ["rwkv7_dense"] * num_layers,
+        "max_seq_len": context_length,
+        "n_vocab": vocab_size,
+        "num_attention_heads": num_heads,
+        "num_heads": num_heads,
+        "num_hidden_layers": num_layers,
+        "num_key_value_heads": None,
+        "num_kv_heads": num_heads,
+        "num_layers": num_layers,
+        "pad_token_id": 0,
+        "prefill_policy": "sequential_decode",
+        "rms_eps": layer_norm_eps,
+        "rms_norm_eps": layer_norm_eps,
+        "rope": "none",
+        "rope_layout": "split",
+        "rope_param_mode": "per_layer_direct",
+        "rope_theta": 1000000.0,
+        "rope_theta_swa": 10000.0,
+        "tie_word_embeddings": False,
+        "tokenizer": "rwkv_world_trie",
+        "value_rank": value_rank,
+        "vocab_size": vocab_size,
+        "special_tokens": special_tokens,
+        "tokenizer_contract": tokenizer_contract,
+    }
+    if chat_template is not None:
+        rwkv7_config["chat_template"] = chat_template
+
+    if template_data is None:
+        template_data = load_template_for_arch("rwkv7")
+    rwkv7_config = apply_circuit_runtime_defaults(rwkv7_config, template_data)
+    hard_limit = rwkv7_config.get("hard_context_limit")
+    if hard_limit is not None and context_length > int(hard_limit):
+        raise GGUFError(
+            f"rwkv7 declared context {context_length} exceeds circuit "
+            f"hard_context_limit {hard_limit}"
+        )
+    template_data = apply_model_contract_overrides(
+        template_data,
+        tie_word_embeddings=False,
+        has_untied_output_weight="output.weight" in tensors,
+    )
+    template_data = _apply_tokenizer_contract_overrides(
+        template_data,
+        str(tokenizer_contract.get("tokenizer_type") or "").strip().lower(),
+    )
+    chat_contract = _extract_chat_contract(template_data, meta)
+    if chat_contract:
+        rwkv7_config["chat_contract"] = chat_contract
+
+    payload_offsets: list[int] = []
+    strings_blob = b""
+    if tokenizer_payloads and tokenizer_payloads[0][0] == "vocab_offsets":
+        offsets_payload = tokenizer_payloads[0][2]
+        payload_offsets = list(struct.unpack(f"<{len(offsets_payload) // 4}i", offsets_payload))
+    if len(tokenizer_payloads) > 1 and tokenizer_payloads[1][0] == "vocab_strings":
+        strings_blob = tokenizer_payloads[1][2]
+    special_tokens = _resolve_chat_stop_ids(
+        special_tokens, chat_contract, payload_offsets, strings_blob
+    )
+    rwkv7_config["special_tokens"] = special_tokens
+
+    if args.config_out:
+        os.makedirs(os.path.dirname(args.config_out) or ".", exist_ok=True)
+        with open(args.config_out, "w", encoding="utf-8") as config_file:
+            json.dump(rwkv7_config, config_file, indent=2, sort_keys=True)
+            config_file.write("\n")
+
+    quant_summary: Dict[str, Any] = {
+        "source": "gguf",
+        "dtype_policy": "gguf",
+        "linear_weight_dtype_policy": "gguf",
+    }
+    for entry in rwkv7_plan["plan"]:
+        quant_summary[str(entry["name"])] = str(entry["dtype"])
+    for name, dtype, _payload, _shape, _source in tokenizer_payloads:
+        quant_summary[str(name)] = str(dtype)
+
+    source_audit = _rwkv7_source_audit(rwkv7_plan["plan"], tensors)
+    if source_audit["unmapped_source_tensors"]:
+        raise GGUFError(
+            "rwkv7 conversion left unmapped source tensors: "
+            + ", ".join(source_audit["unmapped_source_tensors"][:16])
+        )
+    if args.audit_out:
+        os.makedirs(os.path.dirname(args.audit_out) or ".", exist_ok=True)
+        with open(args.audit_out, "w", encoding="utf-8") as audit_file:
+            json.dump(source_audit, audit_file, indent=2, sort_keys=True)
+            audit_file.write("\n")
+
+    dtype_table = [int(entry["_dtype_id"]) for entry in rwkv7_plan["plan"]]
+    dtype_table.extend([CK_DT_FP32] * len(tokenizer_payloads))
+    dtype_table_bytes = bytes(dtype_table)
+
+    def simulate_offsets(include_tokenizer: bool) -> list[tuple[int, int]]:
+        offset = DATA_START + 4 + len(dtype_table)
+        rows: list[tuple[int, int]] = []
+        for entry in rwkv7_plan["plan"]:
+            offset = align_up(offset, CACHE_ALIGN)
+            rows.append((offset, int(entry["_size"])))
+            offset += int(entry["_size"])
+        if include_tokenizer:
+            for _name, _dtype, payload, _shape, _source in tokenizer_payloads:
+                offset = align_up(offset, CACHE_ALIGN)
+                rows.append((offset, len(payload)))
+                offset += len(payload)
+        return rows
+
+    preview_rows = simulate_offsets(include_tokenizer=True)
+    manifest_entries: list[Dict[str, Any]] = []
+    for index, entry in enumerate(rwkv7_plan["plan"]):
+        file_offset, size = preview_rows[index]
+        manifest_entries.append(_rwkv7_public_entry(entry, file_offset, size))
+    for offset_index, (name, dtype, payload, shape, source) in enumerate(tokenizer_payloads):
+        file_offset, size = preview_rows[len(rwkv7_plan["plan"]) + offset_index]
+        manifest_entries.append({
+            "name": str(name),
+            "dtype": str(dtype),
+            "file_offset": int(file_offset),
+            "size": int(size),
+            "source_name": str(source),
+            "shape": [int(value) for value in shape],
+        })
+
+    manifest_dict: Dict[str, Any] = {
+        "version": 5,
+        "model": "rwkv7",
+        "source_format": "gguf",
+        "bump_layout": {
+            "header_size": HEADER_SIZE,
+            "ext_metadata_size": EXT_METADATA_SIZE,
+            "data_start": DATA_START,
+        },
+        "config": rwkv7_config,
+        "template": template_data,
+        "quant_summary": quant_summary,
+        "num_layers": num_layers,
+        "embed_dim": embed_dim,
+        "num_heads": num_heads,
+        "num_kv_heads": num_heads,
+        "head_dim": head_dim,
+        "intermediate_size": intermediate_size,
+        "vocab_size": vocab_size,
+        "context_length": context_length,
+        "has_attention_biases": False,
+        "has_qk_norm": False,
+        "source_audit": source_audit,
+        "special_tokens": special_tokens,
+        "tokenizer_contract": tokenizer_contract,
+        "chat_contract": chat_contract if chat_contract else None,
+        "entries": manifest_entries,
+    }
+
+    def write_manifest() -> None:
+        if not args.manifest_out:
+            return
+        os.makedirs(os.path.dirname(args.manifest_out) or ".", exist_ok=True)
+        with open(args.manifest_out, "w", encoding="utf-8") as manifest_file:
+            json.dump(manifest_dict, manifest_file, indent=2, sort_keys=True)
+            manifest_file.write("\n")
+
+    write_manifest()
+    if not args.output:
+        raise GGUFError("rwkv7 conversion requires --output")
+
+    os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
+    with open(args.output, "w+b") as out_f:
+        out_f.write(b"\x00" * HEADER_SIZE)
+        out_f.write(b"\x00" * EXT_METADATA_SIZE)
+        writer = HashingWriter(out_f)
+        writer.write(struct.pack("<I", len(dtype_table_bytes)))
+        writer.write(dtype_table_bytes)
+        current_offset = DATA_START + 4 + len(dtype_table_bytes)
+        final_entries: list[Dict[str, Any]] = []
+        for entry in rwkv7_plan["plan"]:
+            aligned = align_up(current_offset, CACHE_ALIGN)
+            if aligned > current_offset:
+                writer.write(b"\x00" * (aligned - current_offset))
+                current_offset = aligned
+            start = current_offset
+            written = _rwkv7_materialize_entry(f, writer, entry, data_start)
+            current_offset += written
+            final_entries.append(_rwkv7_public_entry(entry, start, written))
+        for name, dtype, payload, shape, source in tokenizer_payloads:
+            aligned = align_up(current_offset, CACHE_ALIGN)
+            if aligned > current_offset:
+                writer.write(b"\x00" * (aligned - current_offset))
+                current_offset = aligned
+            start = current_offset
+            writer.write(payload)
+            current_offset += len(payload)
+            final_entries.append({
+                "name": str(name),
+                "dtype": str(dtype),
+                "file_offset": int(start),
+                "size": len(payload),
+                "source_name": str(source),
+                "shape": [int(value) for value in shape],
+            })
+        checksum = writer.digest()
+        manifest_dict["entries"] = final_entries
+        write_manifest()
+        manifest_hash = calculate_manifest_hash(manifest_dict)
+        if args.bump_version == BUMP_VERSION_V5:
+            metadata = build_bumpv5_metadata(
+                template_data=template_data,
+                config=rwkv7_config,
+                quant_summary=quant_summary,
+                manifest_hash=manifest_hash,
+                created_by=f"convert_gguf_to_bump_v8.py v{BUMP_VERSION_V5}",
+            )
+            metadata["template_hash"] = calculate_template_hash(template_data)
+            metadata_bytes = _canonical_json_bytes(metadata)
+            metadata_hash = calculate_metadata_hash(metadata)
+        else:
+            metadata_bytes = b""
+            metadata_hash = b""
+
+        out_f.flush()
+        out_f.seek(0, os.SEEK_SET)
+        out_f.write(b"BUMPWGT5" if args.bump_version == BUMP_VERSION_V5 else b"BUMPWGT4")
+        out_f.write(struct.pack("<I", int(args.bump_version)))
+        out_f.write(struct.pack("<I", 1))
+        for value in (
+            num_layers, vocab_size, embed_dim, intermediate_size,
+            context_length, num_heads, num_heads, head_dim,
+        ):
+            out_f.write(struct.pack("<I", int(value)))
+        for value in (embed_dim, head_dim, intermediate_size, context_length):
+            out_f.write(struct.pack("<Q", int(value)))
+        out_f.write(struct.pack("<I", 0))
+        out_f.write(struct.pack("<I", 0))
+        out_f.write(checksum)
+        if args.bump_version == BUMP_VERSION_V5:
+            out_f.seek(0, os.SEEK_END)
+            out_f.write(metadata_bytes)
+            write_bumpv5_footer(out_f, len(metadata_bytes), metadata_hash)
+
+    if args.manifest_out:
+        _write_native_chat_template_sidecar(
+            chat_template,
+            gguf_path=args.gguf,
+            manifest_out=args.manifest_out,
+            config_out=args.config_out,
+            output=args.output,
+        )
+    elif args.config_out:
+        _write_native_chat_template_sidecar(
+            chat_template,
+            gguf_path=args.gguf,
+            manifest_out=args.manifest_out,
+            config_out=args.config_out,
+            output=args.output,
+        )
+    print(
+        f"[gguf->bump] version={args.bump_version} arch=rwkv7 layers={num_layers} "
+        f"hidden={embed_dim} heads={num_heads} head_dim={head_dim} "
+        f"intermediate={intermediate_size} vocab={vocab_size} ctx={context_length} "
+        f"entries={len(final_entries)} -> {args.output}"
+    )
+
+
 def build_qwen4_exp_quant_summary(
     plan: Sequence[Mapping[str, Any]], token_dtype: str, lm_head_dtype: str
 ) -> Dict[str, Any]:
@@ -3991,6 +5352,7 @@ def main() -> None:
     ap.add_argument("--plan-only", action="store_true", help="Validate the complete conversion plan without writing weights")
     ap.add_argument("--verify", action="store_true", help="After conversion, verify parity between GGUF and bump file")
     ap.add_argument("--manifest-out", help="Output weights manifest JSON path with tensor offsets")
+    ap.add_argument("--audit-out", help="Optional source coverage audit JSON output path")
     ap.add_argument("--extract-vocab", help="Extract tokenizer to JSON file (runs scripts/extract_gguf_vocab.py)")
     ap.add_argument("--tokenizer-json", help="Tokenizer JSON (HuggingFace) to embed vocab + merges")
     ap.add_argument("--strict-rope", action="store_true",
@@ -4337,7 +5699,7 @@ def main() -> None:
             )
         meta, tensors, data_start = read_gguf_directory(r, n_kv, n_tensors, wanted_meta)
         alignment = meta.get("general.alignment", 32)
-        plan_without_payload = args.plan_only and meta.get("general.architecture") == "qwen4exp"
+        plan_without_payload = args.plan_only and meta.get("general.architecture") in {"qwen4exp", "rwkv7"}
         if args.check_payload or not (args.inspect or args.list or plan_without_payload):
             validate_gguf_payload(tensors, data_start, alignment, file_size, require_known_sizes=args.check_payload)
         if not (args.inspect or args.list) and meta.get("split.count", 1) != 1:
@@ -4587,6 +5949,12 @@ def main() -> None:
                     print(f"  - {name}: {ggml_type_name(info.ggml_type)} dims={info.dims}")
 
             # Exit after inspection (don't try to parse model config)
+            return
+
+        if arch == "rwkv7":
+            _convert_rwkv7_gguf_to_bump(
+                args, f, tensors, meta, data_start, template_data, artifact_contract
+            )
             return
 
         qwen35moe_audit = (

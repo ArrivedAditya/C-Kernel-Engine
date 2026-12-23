@@ -5562,6 +5562,17 @@ void embedding_forward_bf16_fp32(const int32_t *token_ids,
                                  int context_window,
                                  int add_pos);
 
+void embedding_forward_f16_fp32(const int32_t *token_ids,
+                                int token_count,
+                                int vocab_size,
+                                const uint16_t *token_embeddings,
+                                const float *pos_embeddings,
+                                float *output,
+                                int embed_dim,
+                                int aligned_embed_dim,
+                                int context_window,
+                                int add_pos);
+
 // Embedding backward: accumulates into d_token_embeddings and d_pos_embeddings.
 // d_output: [context_window x aligned_embed_dim]
 // d_token_embeddings: [vocab_size x aligned_embed_dim]

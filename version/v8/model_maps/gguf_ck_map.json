@@ -1121,6 +1121,260 @@
         "blk.{L}.ffn_up_shexp.weight": "layer.{L}.moe_shared_up",
         "blk.{L}.ffn_down_shexp.weight": "layer.{L}.moe_shared_down"
       }
+    },
+    "rwkv7": {
+  "template": "rwkv7",
+  "family": "rwkv7",
+  "runtime_arch": "rwkv7",
+  "conversion_family": "rwkv7",
+  "layer_kind_config_key": "layer_kinds",
+  "metadata_map": {
+    "block_count": "rwkv7.block_count",
+    "context_length": "rwkv7.context_length",
+    "embedding_length": "rwkv7.embedding_length",
+    "feed_forward_length": "rwkv7.feed_forward_length",
+    "attention_layer_norm_epsilon": "rwkv7.attention.layer_norm_epsilon",
+    "attention_head_count": "rwkv7.attention.head_count",
+    "wkv_head_size": "rwkv7.wkv.head_size",
+    "decay_lora_rank": "rwkv7.attention.decay_lora_rank",
+    "iclr_lora_rank": "rwkv7.attention.iclr_lora_rank",
+    "value_residual_mix_lora_rank": "rwkv7.attention.value_residual_mix_lora_rank",
+    "gate_lora_rank": "rwkv7.attention.gate_lora_rank"
+  },
+  "required_global_tensors": [
+    "token_embd.weight",
+    "output.weight",
+    "output_norm.weight",
+    "output_norm.bias",
+    "token_embd_norm.weight",
+    "token_embd_norm.bias"
+  ],
+  "required_common_layer_suffixes": [
+    "attn_norm.weight",
+    "attn_norm.bias",
+    "attn_norm_2.weight",
+    "attn_norm_2.bias",
+    "time_mix_ln.weight",
+    "time_mix_ln.bias",
+    "time_mix_receptance.weight",
+    "time_mix_key.weight",
+    "time_mix_value.weight",
+    "time_mix_output.weight",
+    "time_mix_w0.weight",
+    "time_mix_w1.weight",
+    "time_mix_w2.weight",
+    "time_mix_a0.weight",
+    "time_mix_a1.weight",
+    "time_mix_a2.weight",
+    "time_mix_v0.weight",
+    "time_mix_v1.weight",
+    "time_mix_v2.weight",
+    "time_mix_g1.weight",
+    "time_mix_g2.weight",
+    "time_mix_lerp_fused.weight",
+    "time_mix_k_k.weight",
+    "time_mix_k_a.weight",
+    "time_mix_r_k.weight",
+    "channel_mix_lerp_k.weight",
+    "channel_mix_key.weight",
+    "channel_mix_value.weight"
+  ],
+  "tensor_map": {
+    "token_embd.weight": "token_emb",
+    "output.weight": "lm_head",
+    "output_norm.weight": "final_ln_weight",
+    "output_norm.bias": "final_ln_bias",
+    "token_embd_norm.weight": "rwkv7.blocks.0.ln0.weight",
+    "token_embd_norm.bias": "rwkv7.blocks.0.ln0.bias",
+    "blk.{L}.attn_norm.weight": "rwkv7.blocks.{L}.ln1.weight",
+    "blk.{L}.attn_norm.bias": "rwkv7.blocks.{L}.ln1.bias",
+    "blk.{L}.attn_norm_2.weight": "rwkv7.blocks.{L}.ln2.weight",
+    "blk.{L}.attn_norm_2.bias": "rwkv7.blocks.{L}.ln2.bias",
+    "blk.{L}.time_mix_ln.weight": "rwkv7.blocks.{L}.att.ln_x.weight",
+    "blk.{L}.time_mix_ln.bias": "rwkv7.blocks.{L}.att.ln_x.bias",
+    "blk.{L}.time_mix_receptance.weight": "rwkv7.blocks.{L}.att.receptance.weight",
+    "blk.{L}.time_mix_key.weight": "rwkv7.blocks.{L}.att.key.weight",
+    "blk.{L}.time_mix_value.weight": "rwkv7.blocks.{L}.att.value.weight",
+    "blk.{L}.time_mix_output.weight": "rwkv7.blocks.{L}.att.output.weight",
+    "blk.{L}.time_mix_w0.weight": "rwkv7.blocks.{L}.att.w0",
+    "blk.{L}.time_mix_w1.weight": "rwkv7.blocks.{L}.att.w1",
+    "blk.{L}.time_mix_w2.weight": "rwkv7.blocks.{L}.att.w2",
+    "blk.{L}.time_mix_a0.weight": "rwkv7.blocks.{L}.att.a0",
+    "blk.{L}.time_mix_a1.weight": "rwkv7.blocks.{L}.att.a1",
+    "blk.{L}.time_mix_a2.weight": "rwkv7.blocks.{L}.att.a2",
+    "blk.{L}.time_mix_v0.weight": "rwkv7.blocks.{L}.att.v0",
+    "blk.{L}.time_mix_v1.weight": "rwkv7.blocks.{L}.att.v1",
+    "blk.{L}.time_mix_v2.weight": "rwkv7.blocks.{L}.att.v2",
+    "blk.{L}.time_mix_g1.weight": "rwkv7.blocks.{L}.att.g1",
+    "blk.{L}.time_mix_g2.weight": "rwkv7.blocks.{L}.att.g2",
+    "blk.{L}.time_mix_k_k.weight": "rwkv7.blocks.{L}.att.k_k",
+    "blk.{L}.time_mix_k_a.weight": "rwkv7.blocks.{L}.att.k_a",
+    "blk.{L}.time_mix_r_k.weight": "rwkv7.blocks.{L}.att.r_k",
+    "blk.{L}.channel_mix_lerp_k.weight": "rwkv7.blocks.{L}.ffn.x_k",
+    "blk.{L}.channel_mix_key.weight": "rwkv7.blocks.{L}.ffn.key.weight",
+    "blk.{L}.channel_mix_value.weight": "rwkv7.blocks.{L}.ffn.value.weight"
+  },
+  "fused_splits": {
+    "blk.{L}.time_mix_lerp_fused.weight": {
+      "order": [
+        "r",
+        "w",
+        "k",
+        "v",
+        "a",
+        "g"
+      ],
+      "destinations": {
+        "r": "rwkv7.blocks.{L}.att.x_r",
+        "w": "rwkv7.blocks.{L}.att.x_w",
+        "k": "rwkv7.blocks.{L}.att.x_k",
+        "v": "rwkv7.blocks.{L}.att.x_v",
+        "a": "rwkv7.blocks.{L}.att.x_a",
+        "g": "rwkv7.blocks.{L}.att.x_g"
+      }
     }
+  },
+  "synthetic_zero_layer0": {
+    "blk.0.time_mix_v0.weight": {
+      "target": "rwkv7.blocks.0.att.v0",
+      "shape": [
+        "1",
+        "1",
+        "embedding_length"
+      ]
+    },
+    "blk.0.time_mix_v1.weight": {
+      "target": "rwkv7.blocks.0.att.v1",
+      "shape": [
+        "embedding_length",
+        "value_rank"
+      ]
+    },
+    "blk.0.time_mix_v2.weight": {
+      "target": "rwkv7.blocks.0.att.v2",
+      "shape": [
+        "value_rank",
+        "embedding_length"
+      ]
+    }
+  },
+  "synthetic_duplicate_of": {
+    "blk.0.time_mix_v0.weight": "blk.0.time_mix_a0.weight",
+    "blk.0.time_mix_v1.weight": "blk.0.time_mix_a1.weight",
+    "blk.0.time_mix_v2.weight": "blk.0.time_mix_a2.weight"
+  },
+  "transpose_patterns": [
+    "blk.{L}.time_mix_w1.weight",
+    "blk.{L}.time_mix_w2.weight",
+    "blk.{L}.time_mix_a1.weight",
+    "blk.{L}.time_mix_a2.weight",
+    "blk.{L}.time_mix_v1.weight",
+    "blk.{L}.time_mix_v2.weight",
+    "blk.{L}.time_mix_g1.weight",
+    "blk.{L}.time_mix_g2.weight"
+  ],
+  "reshape_patterns": {
+    "blk.{L}.time_mix_w0.weight": [
+      "1",
+      "1",
+      "embedding_length"
+    ],
+    "blk.{L}.time_mix_a0.weight": [
+      "1",
+      "1",
+      "embedding_length"
+    ],
+    "blk.{L}.time_mix_v0.weight": [
+      "1",
+      "1",
+      "embedding_length"
+    ],
+    "blk.{L}.time_mix_k_k.weight": [
+      "1",
+      "1",
+      "embedding_length"
+    ],
+    "blk.{L}.time_mix_k_a.weight": [
+      "1",
+      "1",
+      "embedding_length"
+    ],
+    "blk.{L}.channel_mix_lerp_k.weight": [
+      "1",
+      "1",
+      "embedding_length"
+    ],
+    "blk.{L}.time_mix_r_k.weight": [
+      "num_heads",
+      "wkv_head_size"
+    ]
+  },
+  "vector_patterns": {
+    "blk.{L}.time_mix_w0.weight": "embedding_length",
+    "blk.{L}.time_mix_a0.weight": "embedding_length",
+    "blk.{L}.time_mix_v0.weight": "embedding_length",
+    "blk.{L}.time_mix_k_k.weight": "embedding_length",
+    "blk.{L}.time_mix_k_a.weight": "embedding_length",
+    "blk.{L}.time_mix_r_k.weight": "embedding_length",
+    "blk.{L}.channel_mix_lerp_k.weight": "embedding_length"
+  },
+  "linear_weight_patterns": [
+    "token_embd.weight",
+    "output.weight",
+    "blk.{L}.time_mix_receptance.weight",
+    "blk.{L}.time_mix_key.weight",
+    "blk.{L}.time_mix_value.weight",
+    "blk.{L}.time_mix_output.weight"
+  ],
+  "channel_mix_bf16_patterns": [
+    "blk.{L}.channel_mix_key.weight",
+    "blk.{L}.channel_mix_value.weight"
+  ],
+  "low_rank_patterns": {
+    "blk.{L}.time_mix_w1.weight": [
+      "embedding_length",
+      "decay_lora_rank"
+    ],
+    "blk.{L}.time_mix_w2.weight": [
+      "decay_lora_rank",
+      "embedding_length"
+    ],
+    "blk.{L}.time_mix_a1.weight": [
+      "embedding_length",
+      "iclr_lora_rank"
+    ],
+    "blk.{L}.time_mix_a2.weight": [
+      "iclr_lora_rank",
+      "embedding_length"
+    ],
+    "blk.{L}.time_mix_v1.weight": [
+      "embedding_length",
+      "value_rank"
+    ],
+    "blk.{L}.time_mix_v2.weight": [
+      "value_rank",
+      "embedding_length"
+    ],
+    "blk.{L}.time_mix_g1.weight": [
+      "embedding_length",
+      "gate_lora_rank"
+    ],
+    "blk.{L}.time_mix_g2.weight": [
+      "gate_lora_rank",
+      "embedding_length"
+    ]
+  },
+  "layer0_duplicate_low_rank_patterns": {
+    "blk.0.time_mix_v1.weight": [
+      "embedding_length",
+      "decay_lora_rank"
+    ],
+    "blk.0.time_mix_v2.weight": [
+      "decay_lora_rank",
+      "embedding_length"
+    ]
+  },
+  "notes": "RWKV-7 GGUF contract (native F16/BF16). Layer-0 time_mix_v0/v1/v2 are duplicate a0/a1/a2 tensors and are consumed as zero-filled CK layer-0 v-gate placeholders. Linear, embedding, head, and channel-mix weights must be BF16 or F16 and pass through unchanged with their source dtype; a single checkpoint never recasts one into the other. Non-weight FP32 roles may be F32 or exactly widened from F16/BF16. Low-rank matrices require transpose and are widened exactly to FP32. Unsupported or quantized source dtypes fail closed until their native providers are implemented."
+}
   }
 }

@@ -1,0 +1,272 @@
+{
+  "arithmetic": {
+    "deterministic": true,
+    "merge_order": "none",
+    "partial_accumulator": "fp32",
+    "split_strategy": "serial",
+    "thread_count_changes_arithmetic_order": false
+  },
+  "call_abi": {
+    "params": [
+      {
+        "cast": "const float*",
+        "name": "x",
+        "ports": [
+          "input:x"
+        ],
+        "source": "activation:x"
+      },
+      {
+        "cast": "const float*",
+        "name": "shift_in",
+        "ports": [
+          "input:shift_in"
+        ],
+        "source": "activation:shift_in"
+      },
+      {
+        "cast": "const float*",
+        "name": "mu",
+        "ports": [
+          "weight:mu"
+        ],
+        "source": "weight:mu"
+      },
+      {
+        "cast": "const uint16_t*",
+        "name": "Wk",
+        "ports": [
+          "weight:Wk"
+        ],
+        "source": "weight:Wk"
+      },
+      {
+        "cast": "const uint16_t*",
+        "name": "Wv",
+        "ports": [
+          "weight:Wv"
+        ],
+        "source": "weight:Wv"
+      },
+      {
+        "cast": "float*",
+        "name": "shift_out",
+        "ports": [
+          "output:shift_out"
+        ],
+        "source": "output:shift_out"
+      },
+      {
+        "cast": "float*",
+        "name": "out",
+        "ports": [
+          "output:out"
+        ],
+        "source": "output:out"
+      },
+      {
+        "name": "dim",
+        "source": "dim:embed_dim"
+      },
+      {
+        "name": "hidden_dim",
+        "source": "dim:intermediate_size"
+      },
+      {
+        "cast": "float*",
+        "name": "scratch",
+        "source": "scratch:scratch"
+      },
+      {
+        "name": "scratch_elems",
+        "source": "scratch_elements:scratch"
+      }
+    ],
+    "version": 1
+  },
+  "constraints": {},
+  "dims": [
+    "C",
+    "embed_dim",
+    "intermediate_size",
+    "scratch_elems"
+  ],
+  "id": "rwkv7_channelmix_decode_f16",
+  "impl": {
+    "c_declaration": "int ck_rwkv7_channelmix_decode_f16(const float *x, const float *shift_in, const float *mu, const uint16_t *Wk, const uint16_t *Wv, float *shift_out, float *out, int dim, int hidden_dim, float *scratch, size_t scratch_elems);",
+    "function": "ck_rwkv7_channelmix_decode_f16",
+    "sources": [
+      "src/kernels/rwkv7_decode.c"
+    ]
+  },
+  "inputs": [
+    {
+      "access": "read",
+      "consumption": "required",
+      "dtype": "fp32",
+      "layout": "feature_contiguous",
+      "name": "x",
+      "placement": "local",
+      "shape": [
+        "C"
+      ],
+      "storage_class": "activation"
+    },
+    {
+      "access": "read",
+      "consumption": "required",
+      "dtype": "fp32",
+      "layout": "feature_contiguous",
+      "name": "shift_in",
+      "placement": "local",
+      "shape": [
+        "C"
+      ],
+      "storage_class": "activation"
+    }
+  ],
+  "modes": {
+    "backward": false,
+    "inference": true,
+    "training": false
+  },
+  "notes": "RWKV-7 squared-ReLU feedforward decode with F16-stored Wk/Wv: xk=x+mu*(shift_in-x), hidden=relu(fp16_to_fp32(Wk)@xk)^2, out=fp16_to_fp32(Wv)@hidden, shift_out=x. F16->FP32 widening is exact and the multiply/reduction order matches the FP32 provider, so outputs are bitwise identical when the FP32 storage is an exact F16 upcast. shift_out may alias shift_in; scratch caller-owned disjoint.",
+  "numerical_capabilities": [
+    {
+      "arithmetic": {
+        "deterministic": true,
+        "merge_order": "none",
+        "partial_accumulator": "fp32",
+        "split_strategy": "serial",
+        "thread_count_changes_arithmetic_order": false
+      },
+      "contract_id": "rwkv7_channelmix_decode_f16",
+      "explicit_selector": true,
+      "function": "ck_rwkv7_channelmix_decode_f16",
+      "implementation": {
+        "isa_dispatch": "scalar",
+        "threading": {
+          "dispatch": [
+            "inline"
+          ],
+          "reduction_order_effect": "contract_defined",
+          "runtime": "serial",
+          "work_partition": [
+            "serial"
+          ]
+        }
+      },
+      "phases": [
+        "decode",
+        "prefill"
+      ],
+      "status": "observed"
+    }
+  ],
+  "numerical_contract": {
+    "circuit_binding_required": true,
+    "id": "rwkv7_channelmix_decode_f16"
+  },
+  "op": "rwkv7_channelmix_decode",
+  "operation_interface": "rwkv7.channelmix_decode.token_major.f16_weight.fp32.v1",
+  "outputs": [
+    {
+      "access": "write",
+      "consumption": "required",
+      "dtype": "fp32",
+      "layout": "feature_contiguous",
+      "may_alias": [
+        "input:shift_in"
+      ],
+      "name": "shift_out",
+      "placement": "local",
+      "shape": [
+        "C"
+      ],
+      "storage_class": "activation"
+    },
+    {
+      "access": "write",
+      "consumption": "required",
+      "dtype": "fp32",
+      "layout": "feature_contiguous",
+      "name": "out",
+      "placement": "local",
+      "shape": [
+        "C"
+      ],
+      "storage_class": "activation"
+    }
+  ],
+  "provider_numerical_contract_schema": 1,
+  "quant": {
+    "activation": "fp32",
+    "output": "fp32",
+    "weight": "fp16"
+  },
+  "scratch": [
+    {
+      "desc": "xk [dim] followed by hidden [hidden_dim] for token-serial channelmix",
+      "dtype": "fp32",
+      "name": "scratch",
+      "size_bytes": "(H + I) * 4",
+      "size_resolution": "required"
+    }
+  ],
+  "selection": {
+    "equivalence_group": "rwkv7_channelmix_decode_f16",
+    "phases": [
+      "decode",
+      "prefill"
+    ],
+    "priority": 100,
+    "status": "candidate"
+  },
+  "tests": {
+    "oracle": "tests/test_v8_rwkv7_channelmix_f16.py bitwise parity against the FP32 provider for exact F16-upcast weights; serial vs row-parallel parity.",
+    "unit": [
+      "tests/test_v8_rwkv7_channelmix_f16.py"
+    ]
+  },
+  "variant": "squared_relu_feedforward_f16_weight_fp32_compute",
+  "weights": [
+    {
+      "access": "read",
+      "consumption": "required",
+      "dtype": "fp32",
+      "layout": "feature_contiguous",
+      "name": "mu",
+      "placement": "local",
+      "shape": [
+        "C"
+      ],
+      "storage_class": "weight"
+    },
+    {
+      "access": "read",
+      "consumption": "required",
+      "dtype": "fp16",
+      "layout": "feature_contiguous",
+      "name": "Wk",
+      "placement": "local",
+      "shape": [
+        "hidden_dim",
+        "C"
+      ],
+      "storage_class": "weight"
+    },
+    {
+      "access": "read",
+      "consumption": "required",
+      "dtype": "fp16",
+      "layout": "feature_contiguous",
+      "name": "Wv",
+      "placement": "local",
+      "shape": [
+        "C",
+        "hidden_dim"
+      ],
+      "storage_class": "weight"
+    }
+  ]
+}

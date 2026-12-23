@@ -140,6 +140,18 @@ int ck_rwkv7_channelmix_decode_bf16_parallel(
     float *scratch, size_t scratch_elems);
 
 /**
+ * F16-weight variant: Wk/Wv hold F16 bit patterns. Row splitting is
+ * bitwise-identical to ck_rwkv7_channelmix_decode_f16, and the serial fallback
+ * keeps the same error/alias contract.
+ */
+int ck_rwkv7_channelmix_decode_f16_parallel(
+    const float *x, const float *shift_in, const float *mu,
+    const uint16_t *Wk, const uint16_t *Wv,
+    float *shift_out, float *out,
+    int dim, int hidden_dim,
+    float *scratch, size_t scratch_elems);
+
+/**
  * Reports whether a channelmix binding may use the row-parallel dispatcher.
  * True exactly for the bindings the serial provider accepts (including the
  * in-place carries shift_out == shift_in, shift_out == x, out == x).
@@ -151,6 +163,12 @@ int ck_rwkv7_channelmix_parallel_binding_ok(
     float *scratch, int dim, int hidden_dim);
 
 int ck_rwkv7_channelmix_bf16_parallel_binding_ok(
+    const float *x, const float *shift_in, const float *mu,
+    const uint16_t *Wk, const uint16_t *Wv,
+    float *shift_out, float *out,
+    float *scratch, int dim, int hidden_dim);
+
+int ck_rwkv7_channelmix_f16_parallel_binding_ok(
     const float *x, const float *shift_in, const float *mu,
     const uint16_t *Wk, const uint16_t *Wv,
     float *shift_out, float *out,
@@ -203,6 +221,8 @@ int ck_rwkv7_vgate_vmix_parallel(
     ck_rwkv7_channelmix_decode_parallel(__VA_ARGS__)
 #define ck_rwkv7_channelmix_decode_bf16(...) \
     ck_rwkv7_channelmix_decode_bf16_parallel(__VA_ARGS__)
+#define ck_rwkv7_channelmix_decode_f16(...) \
+    ck_rwkv7_channelmix_decode_f16_parallel(__VA_ARGS__)
 #define ck_rwkv7_lora_gates(...) \
     ck_rwkv7_lora_gates_parallel(__VA_ARGS__)
 #define ck_rwkv7_vgate_vmix(...) \

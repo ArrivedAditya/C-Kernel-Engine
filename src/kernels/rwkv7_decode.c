@@ -2,6 +2,7 @@
 #include "ckernel_rwkv7_decode.h"
 
 #include "bf16_utils.h"
+#include "ckernel_quant.h" /* ck_fp16_to_fp32 */
 
 #include <math.h>
 #include <stddef.h>
@@ -682,6 +683,49 @@ void ck_rwkv7_channelmix_out_rows_bf16(const float *hidden,
     }
 }
 
+void ck_rwkv7_channelmix_hidden_rows_f16(const float *xk,
+                                         const uint16_t *Wk,
+                                         float *hidden,
+                                         int dim,
+                                         int hidden_dim,
+                                         int row_begin,
+                                         int row_end) {
+    if (!xk || !Wk || !hidden || dim <= 0 || hidden_dim <= 0) return;
+    if (row_begin < 0) row_begin = 0;
+    if (row_end > hidden_dim) row_end = hidden_dim;
+    for (int j = row_begin; j < row_end; ++j) {
+        const uint16_t *row = Wk + (size_t)j * (size_t)dim;
+        float acc = 0.0f;
+        for (int i = 0; i < dim; ++i) {
+            /* F16 -> FP32 is exact; the multiply and serial reduction below
+             * are the same operations as the FP32 provider. */
+            acc += ck_fp16_to_fp32((ck_half)row[i]) * xk[i];
+        }
+        const float rel = acc > 0.0f ? acc : 0.0f;
+        hidden[j] = rel * rel;
+    }
+}
+
+void ck_rwkv7_channelmix_out_rows_f16(const float *hidden,
+                                      const uint16_t *Wv,
+                                      float *out,
+                                      int dim,
+                                      int hidden_dim,
+                                      int row_begin,
+                                      int row_end) {
+    if (!hidden || !Wv || !out || dim <= 0 || hidden_dim <= 0) return;
+    if (row_begin < 0) row_begin = 0;
+    if (row_end > dim) row_end = dim;
+    for (int i = row_begin; i < row_end; ++i) {
+        const uint16_t *row = Wv + (size_t)i * (size_t)hidden_dim;
+        float acc = 0.0f;
+        for (int j = 0; j < hidden_dim; ++j) {
+            acc += ck_fp16_to_fp32((ck_half)row[j]) * hidden[j];
+        }
+        out[i] = acc;
+    }
+}
+
 static int channelmix_decode_common(const float *x,
                                     const float *shift_in,
                                     const float *mu,
@@ -694,7 +738,7 @@ static int channelmix_decode_common(const float *x,
                                     float *scratch,
                                     size_t scratch_elems,
                                     size_t weight_elem,
-                                    int weight_bf16) {
+                                    int weight_kind) {
     if (!channelmix_binding_ok(x, shift_in, mu, Wk, Wv, shift_out, out, dim,
                                hidden_dim, scratch, scratch_elems,
                                weight_elem)) {
@@ -710,8 +754,11 @@ static int channelmix_decode_common(const float *x,
         shift_out[i] = x[i];
     }
     /* hidden[j] = relu(Wk[j,:] @ xk)^2, Wk [K,C] row-major. */
-    if (weight_bf16) {
+    if (weight_kind == 1) {
         ck_rwkv7_channelmix_hidden_rows_bf16(
+            xk, (const uint16_t *)Wk, hidden, dim, hidden_dim, 0, hidden_dim);
+    } else if (weight_kind == 2) {
+        ck_rwkv7_channelmix_hidden_rows_f16(
             xk, (const uint16_t *)Wk, hidden, dim, hidden_dim, 0, hidden_dim);
     } else {
         ck_rwkv7_channelmix_hidden_rows(
@@ -719,8 +766,11 @@ static int channelmix_decode_common(const float *x,
     }
     /* out = Wv @ hidden, Wv [C,K] row-major; runs after the last xk read,
      * so out == x aliasing is safe. */
-    if (weight_bf16) {
+    if (weight_kind == 1) {
         ck_rwkv7_channelmix_out_rows_bf16(
+            hidden, (const uint16_t *)Wv, out, dim, hidden_dim, 0, dim);
+    } else if (weight_kind == 2) {
+        ck_rwkv7_channelmix_out_rows_f16(
             hidden, (const uint16_t *)Wv, out, dim, hidden_dim, 0, dim);
     } else {
         ck_rwkv7_channelmix_out_rows(
@@ -759,6 +809,22 @@ int ck_rwkv7_channelmix_decode_bf16(const float *x,
     return channelmix_decode_common(x, shift_in, mu, Wk, Wv, shift_out, out,
                                     dim, hidden_dim, scratch, scratch_elems,
                                     sizeof(uint16_t), 1);
+}
+
+int ck_rwkv7_channelmix_decode_f16(const float *x,
+                                   const float *shift_in,
+                                   const float *mu,
+                                   const uint16_t *Wk,
+                                   const uint16_t *Wv,
+                                   float *shift_out,
+                                   float *out,
+                                   int dim,
+                                   int hidden_dim,
+                                   float *scratch,
+                                   size_t scratch_elems) {
+    return channelmix_decode_common(x, shift_in, mu, Wk, Wv, shift_out, out,
+                                    dim, hidden_dim, scratch, scratch_elems,
+                                    sizeof(uint16_t), 2);
 }
 
 size_t ck_rwkv7_time_mix_scratch_elems(int dim) {
