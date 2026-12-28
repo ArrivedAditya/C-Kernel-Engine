@@ -1,6 +1,22 @@
 {
-  "updated": "2026-12-27T12:41:41.482259Z",
+  "updated": "2026-12-28T13:44:42.605316Z",
   "reports": [
+    {
+      "date": "2026-12-28",
+      "file": "report-2026-12-28.json",
+      "summary": {
+        "total": 617,
+        "passed": 570,
+        "failed": 0,
+        "skipped": 47,
+        "timeout": 0,
+        "sub_tests_total": 3205,
+        "sub_tests_passed": 2826,
+        "sub_tests_failed": 35,
+        "sub_tests_not_tested": 344
+      },
+      "duration_sec": 13867.82848072052
+    },
     {
       "date": "2026-12-27",
       "file": "report-2026-12-27.json",
